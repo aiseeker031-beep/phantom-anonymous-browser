@@ -2,10 +2,13 @@ package com.example.ui.browser
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.os.Build
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -69,7 +72,9 @@ fun StealthWebView(
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 cacheMode = WebSettings.LOAD_DEFAULT
                 setGeolocationEnabled(true)
-                safeBrowsingEnabled = true
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    safeBrowsingEnabled = true
+                }
                 userAgentString = profile.fingerprintConfig.userAgent
             }
 
@@ -94,6 +99,7 @@ fun StealthWebView(
                 ): Boolean {
                     val url = request?.url?.toString() ?: return false
                     if (url.startsWith("http://") || url.startsWith("https://")) {
+                        if (request.isRedirect) return false
                         val headers = FingerprintScriptEngine.buildRequestHeaders(
                             latestProfile[0],
                             latestVpn[0]
@@ -138,6 +144,39 @@ fun StealthWebView(
                         view?.canGoBack() ?: false,
                         view?.canGoForward() ?: false
                     )
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (request?.isForMainFrame == true) {
+                        onStateChanged(
+                            request.url?.toString(),
+                            view?.title,
+                            false,
+                            100,
+                            view?.canGoBack() ?: false,
+                            view?.canGoForward() ?: false
+                        )
+                    }
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?
+                ): Boolean {
+                    onStateChanged(
+                        view?.url,
+                        view?.title,
+                        false,
+                        100,
+                        false,
+                        false
+                    )
+                    return true
                 }
             }
 
