@@ -1,0 +1,6 @@
+{
+  "name": "Phantom",
+  "description": "Anonymous anti-detect Android browser with built-in ad blocking, auto-refreshing proxy VPN selector, fingerprint spoofing, profile isolation, automation API, and encrypted cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

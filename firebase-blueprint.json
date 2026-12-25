@@ -1,0 +1,224 @@
+{
+  "entities": {
+    "BrowserProfile": {
+      "title": "BrowserProfile",
+      "description": "Isolated anonymous browser profile with anti-detect fingerprint parameters, proxy masking config, extensions, tabs, bookmarks, and AES-256-GCM encrypted credentials/cookies blob.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the profile owner."
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable profile name (1-80 chars)."
+        },
+        "groupName": {
+          "type": "string",
+          "description": "Logical group label for bulk profile management (0-60 chars)."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 10 short organizational tags."
+        },
+        "osTarget": {
+          "type": "string",
+          "enum": ["WINDOWS", "MACOS", "LINUX", "ANDROID"],
+          "description": "Spoofed operating system preset."
+        },
+        "fingerprint": {
+          "type": "object",
+          "description": "Fingerprint spoofing configuration map (UA, Canvas, WebGL, Audio, CPU, RAM, Screen, Fonts, MediaDevices, ClientHints, Battery/Sensors)."
+        },
+        "network": {
+          "type": "object",
+          "description": "Network masking configuration (proxy protocol/host/port, WebRTC mode, DNS protection, auto timezone/lang/geo sync). No plaintext proxy passwords."
+        },
+        "adBlockEnabled": {
+          "type": "boolean",
+          "description": "Whether built-in ad and tracker blocking is enabled."
+        },
+        "extensions": {
+          "type": "array",
+          "description": "Per-profile custom JS/CSS extensions (max 20)."
+        },
+        "bookmarks": {
+          "type": "array",
+          "description": "Per-profile bookmarks (max 50)."
+        },
+        "openTabs": {
+          "type": "array",
+          "description": "Per-profile synced open tabs (max 30)."
+        },
+        "encryptedSecrets": {
+          "type": "string",
+          "description": "AES-256-GCM Base64 encrypted blob containing proxy credentials, session tokens, saved passwords, and cookie jar."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "groupName",
+        "tags",
+        "osTarget",
+        "fingerprint",
+        "network",
+        "adBlockEnabled",
+        "extensions",
+        "bookmarks",
+        "openTabs",
+        "encryptedSecrets",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedProfile": {
+      "title": "SharedProfile",
+      "description": "Team-shared profile grant with granular role permissions (VIEW, LAUNCH, EDIT) and strictly redacted credentials.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase UID of the profile owner."
+        },
+        "ownerEmail": {
+          "type": "string",
+          "description": "Email address of the profile owner."
+        },
+        "profileId": {
+          "type": "string",
+          "description": "Identifier of the shared browser profile."
+        },
+        "profileName": {
+          "type": "string",
+          "description": "Display name of the shared profile."
+        },
+        "memberEmail": {
+          "type": "string",
+          "description": "Lowercased email address of the invited collaborator."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["VIEW", "LAUNCH", "EDIT"],
+          "description": "Granular team access role."
+        },
+        "osTarget": {
+          "type": "string",
+          "enum": ["WINDOWS", "MACOS", "LINUX", "ANDROID"],
+          "description": "Spoofed OS profile preset."
+        },
+        "fingerprintSummary": {
+          "type": "string",
+          "description": "Non-sensitive summary of the shared fingerprint configuration."
+        },
+        "proxyHostMasked": {
+          "type": "string",
+          "description": "Redacted proxy region/host summary with zero credentials."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Shared operational notes."
+        },
+        "credentialsRedacted": {
+          "type": "boolean",
+          "description": "Invariant confirming raw passwords and proxy credentials are excluded."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "ownerId",
+        "ownerEmail",
+        "profileId",
+        "profileName",
+        "memberEmail",
+        "role",
+        "osTarget",
+        "fingerprintSummary",
+        "proxyHostMasked",
+        "notes",
+        "credentialsRedacted",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VaultBackup": {
+      "title": "VaultBackup",
+      "description": "End-to-end encrypted cloud backup snapshot of profiles, tabs, bookmarks, and extensions.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "label": {
+          "type": "string",
+          "description": "Backup label."
+        },
+        "profileCount": {
+          "type": "integer",
+          "description": "Number of profiles included in the encrypted snapshot."
+        },
+        "encryptedBlob": {
+          "type": "string",
+          "description": "AES-256-GCM Base64 encrypted snapshot payload."
+        },
+        "checksumSha256": {
+          "type": "string",
+          "description": "SHA-256 integrity hash of the encrypted snapshot."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "ownerId",
+        "label",
+        "profileCount",
+        "encryptedBlob",
+        "checksumSha256",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/BrowserProfile" },
+      "description": "User-owned isolated browser profiles with fingerprint spoofing, proxy config, and encrypted session secrets."
+    },
+    "/users/{userId}/vault_backups/{backupId}": {
+      "schema": { "$ref": "#/entities/VaultBackup" },
+      "description": "User-owned end-to-end encrypted cloud backup snapshots."
+    },
+    "/shared_profiles/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedProfile" },
+      "description": "Role-based team profile sharing grants with credentials strictly redacted."
+    }
+  }
+}
