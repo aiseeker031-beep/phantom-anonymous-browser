@@ -19,15 +19,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Launch
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -84,7 +83,6 @@ fun AutomationPanel(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Human-Like Typing Simulation
         StealthSectionCard("Human-Like Typing Simulation") {
             Text(
                 text = "Types into the active page input field using natural randomized keystroke cadence to bypass behavioral anti-bot detection.",
@@ -127,7 +125,6 @@ fun AutomationPanel(
             }
         }
 
-        // 2. Local REST API & Headless Automation (Puppeteer / Playwright / Selenium)
         StealthSectionCard("Headless & Local REST Automation API") {
             StealthToggleRow(
                 title = "Local Loopback API (127.0.0.1:$serverPort)",
@@ -165,7 +162,6 @@ fun AutomationPanel(
                 }
             }
 
-            // Headless Stealth Fetch Runner
             OutlinedTextField(
                 value = headlessUrl,
                 onValueChange = { headlessUrl = it },
@@ -226,21 +222,19 @@ fun AutomationPanel(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TeamCollaborationPanel(
-    isSignedIn: Boolean,
-    authBusy: Boolean,
-    authError: String?,
-    onSignInWithGoogle: () -> Unit,
     activeProfile: BrowserProfile,
-    ownedSharesState: UiState<List<SharedProfileGrant>>,
-    receivedSharesState: UiState<List<SharedProfileGrant>>,
-    onShareProfile: (email: String, role: ShareRole, notes: String) -> Unit,
+    teamSharesState: UiState<List<SharedProfileGrant>>,
+    onShareProfile: (memberLabel: String, role: ShareRole, notes: String) -> Unit,
+    onImportShareToken: (String) -> Unit,
     onUpdateRole: (shareId: String, role: ShareRole) -> Unit,
     onRevokeShare: (shareId: String) -> Unit,
     onLaunchShared: (SharedProfileGrant) -> Unit
 ) {
-    var teammateEmail by remember { mutableStateOf("") }
+    val clipboard = LocalClipboardManager.current
+    var teammateAlias by remember { mutableStateOf("") }
     var selectedRole by remember { mutableStateOf(ShareRole.LAUNCH) }
     var shareNotes by remember { mutableStateOf("") }
+    var incomingToken by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -249,25 +243,16 @@ fun TeamCollaborationPanel(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        if (!isSignedIn) {
-            CloudSignInPromptCard(
-                title = "Optional Cloud Account for Team Sharing",
-                description = "Phantom runs 100% anonymously on-device by default. Sign in with Google only if you want to share redacted profiles with teammates using View, Launch, or Edit permissions.",
-                authBusy = authBusy,
-                authError = authError,
-                onSignInWithGoogle = onSignInWithGoogle
-            )
-        } else {
-            StealthSectionCard("Share '${activeProfile.name}' (Zero-Credential Leak)") {
+        StealthSectionCard("Share '${activeProfile.name}' (Zero-Account · Credentials Redacted)") {
             Text(
-                text = "Raw passwords and proxy credentials are automatically stripped before sharing. Collaborators only receive the selected permission tier.",
+                text = "Generate a redacted, role-scoped profile package with zero raw passwords or proxy credentials. Share the portable token over any private channel — no account required.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             OutlinedTextField(
-                value = teammateEmail,
-                onValueChange = { teammateEmail = it },
-                label = { Text("Teammate Google Email") },
+                value = teammateAlias,
+                onValueChange = { teammateAlias = it },
+                label = { Text("Teammate Alias / Handle") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -289,9 +274,9 @@ fun TeamCollaborationPanel(
             )
             Button(
                 onClick = {
-                    if (teammateEmail.contains("@")) {
-                        onShareProfile(teammateEmail, selectedRole, shareNotes)
-                        teammateEmail = ""
+                    if (teammateAlias.isNotBlank()) {
+                        onShareProfile(teammateAlias, selectedRole, shareNotes)
+                        teammateAlias = ""
                         shareNotes = ""
                     }
                 },
@@ -303,23 +288,51 @@ fun TeamCollaborationPanel(
             ) {
                 Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Grant ${selectedRole.label} Access")
+                Text("Create ${selectedRole.label} Package")
             }
         }
 
-        StealthSectionCard("Profiles You Shared") {
-            when (ownedSharesState) {
-                UiState.Loading -> Text("Loading team grants...", style = MaterialTheme.typography.bodySmall)
-                is UiState.Error -> Text(ownedSharesState.message, color = MaterialTheme.colorScheme.error)
+        StealthSectionCard("Import Redacted Team Package") {
+            OutlinedTextField(
+                value = incomingToken,
+                onValueChange = { incomingToken = it },
+                label = { Text("Paste PHANTOM-SHARE-v1:... token") },
+                minLines = 2,
+                maxLines = 3,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedButton(
+                onClick = {
+                    if (incomingToken.isNotBlank()) {
+                        onImportShareToken(incomingToken)
+                        incomingToken = ""
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("import_team_share_button"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Import Share Package")
+            }
+        }
+
+        StealthSectionCard("Active Redacted Team Packages") {
+            when (teamSharesState) {
+                UiState.Loading -> Text("Loading team packages...", style = MaterialTheme.typography.bodySmall)
+                is UiState.Error -> Text(teamSharesState.message, color = MaterialTheme.colorScheme.error)
                 is UiState.Success -> {
-                    if (ownedSharesState.data.isEmpty()) {
+                    if (teamSharesState.data.isEmpty()) {
                         Text(
-                            "No active team shares yet.",
+                            "No team packages created or imported yet.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        ownedSharesState.data.forEach { grant ->
+                        teamSharesState.data.forEach { grant ->
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surface,
@@ -339,11 +352,29 @@ fun TeamCollaborationPanel(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(grant.profileName, style = MaterialTheme.typography.titleSmall)
                                             Text(
-                                                grant.memberEmail,
+                                                "${grant.memberLabel} · ${grant.fingerprintSummary}",
                                                 fontFamily = MonoFontFamily,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.primary
                                             )
+                                        }
+                                        if (grant.shareToken.isNotBlank()) {
+                                            IconButton(onClick = { clipboard.setText(AnnotatedString(grant.shareToken)) }) {
+                                                Icon(
+                                                    Icons.Rounded.ContentCopy,
+                                                    contentDescription = "Copy share token",
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                        if (grant.shareRoleEnum != ShareRole.VIEW) {
+                                            IconButton(onClick = { onLaunchShared(grant) }) {
+                                                Icon(
+                                                    Icons.Rounded.Launch,
+                                                    contentDescription = "Launch shared profile",
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
                                         }
                                         IconButton(onClick = { onRevokeShare(grant.id) }) {
                                             Icon(Icons.Rounded.DeleteOutline, contentDescription = "Revoke access")
@@ -366,77 +397,21 @@ fun TeamCollaborationPanel(
             }
         }
 
-        StealthSectionCard("Shared With You") {
-            when (receivedSharesState) {
-                UiState.Loading -> Text("Checking incoming team profiles...", style = MaterialTheme.typography.bodySmall)
-                is UiState.Error -> Text(receivedSharesState.message, color = MaterialTheme.colorScheme.error)
-                is UiState.Success -> {
-                    if (receivedSharesState.data.isEmpty()) {
-                        Text(
-                            "No team profiles shared with your account.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        receivedSharesState.data.forEach { grant ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            "${grant.profileName} · ${grant.shareRoleEnum.label}",
-                                            style = MaterialTheme.typography.titleSmall
-                                        )
-                                        Text(
-                                            "From ${grant.ownerEmail} · ${grant.fingerprintSummary}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    if (grant.shareRoleEnum != ShareRole.VIEW) {
-                                        IconButton(onClick = { onLaunchShared(grant) }) {
-                                            Icon(
-                                                Icons.Rounded.Launch,
-                                                contentDescription = "Launch shared profile",
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        }
-
         Spacer(Modifier.height(24.dp))
     }
 }
 
 @Composable
 fun EncryptedVaultPanel(
-    isSignedIn: Boolean,
-    authBusy: Boolean,
-    authError: String?,
-    onSignInWithGoogle: () -> Unit,
     backupsState: UiState<List<VaultBackupRecord>>,
     onCreateBackup: (label: String, passphrase: String) -> Unit,
-    onRestoreBackup: (VaultBackupRecord, passphrase: String) -> Unit,
+    onRestoreBackup: (encryptedBlob: String, passphrase: String, label: String) -> Unit,
     onDeleteBackup: (String) -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
     var label by remember { mutableStateOf("Encrypted Snapshot") }
     var passphrase by remember { mutableStateOf("") }
+    var importBlob by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -445,18 +420,9 @@ fun EncryptedVaultPanel(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        if (!isSignedIn) {
-            CloudSignInPromptCard(
-                title = "Optional Cloud Sync & E2EE Backup",
-                description = "Your profiles and cookies are already encrypted locally on this device with Android Keystore AES-256-GCM. Sign in with Google only if you want encrypted cross-device Cloud Vault backups.",
-                authBusy = authBusy,
-                authError = authError,
-                onSignInWithGoogle = onSignInWithGoogle
-            )
-        } else {
-            StealthSectionCard("AES-256-GCM Encrypted Cloud Sync & Backup") {
+        StealthSectionCard("AES-256-GCM Encrypted Vault & Portable Backup") {
             Text(
-                text = "Encrypts all profile fingerprints, proxy metadata, extensions, and tabs locally with PBKDF2-HMAC-SHA256 + AES-256-GCM before uploading to Cloud Firestore.",
+                text = "Encrypts all profile fingerprints, proxy settings, extensions, and tabs locally using PBKDF2-HMAC-SHA256 + AES-256-GCM. Zero cloud accounts or third-party servers.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -485,18 +451,44 @@ fun EncryptedVaultPanel(
             ) {
                 Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Encrypt & Sync Cloud Backup")
+                Text("Create Encrypted Snapshot")
             }
         }
 
-        StealthSectionCard("Cloud Vault Archives") {
+        StealthSectionCard("Import Portable Encrypted Backup") {
+            OutlinedTextField(
+                value = importBlob,
+                onValueChange = { importBlob = it },
+                label = { Text("Paste v1:e2ee:... encrypted blob") },
+                minLines = 2,
+                maxLines = 3,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedButton(
+                onClick = {
+                    onRestoreBackup(importBlob, passphrase, "Imported Snapshot")
+                    importBlob = ""
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("import_encrypted_backup_button"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Decrypt & Restore Profiles")
+            }
+        }
+
+        StealthSectionCard("Saved Encrypted Vault Archives") {
             when (backupsState) {
                 UiState.Loading -> Text("Loading encrypted backups...", style = MaterialTheme.typography.bodySmall)
                 is UiState.Error -> Text(backupsState.message, color = MaterialTheme.colorScheme.error)
                 is UiState.Success -> {
                     if (backupsState.data.isEmpty()) {
                         Text(
-                            "No encrypted cloud backups created yet.",
+                            "No encrypted snapshots created yet.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -523,7 +515,14 @@ fun EncryptedVaultPanel(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    IconButton(onClick = { onRestoreBackup(bk, passphrase) }) {
+                                    IconButton(onClick = { clipboard.setText(AnnotatedString(bk.encryptedBlob)) }) {
+                                        Icon(
+                                            Icons.Rounded.ContentCopy,
+                                            contentDescription = "Copy encrypted backup",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(onClick = { onRestoreBackup(bk.encryptedBlob, passphrase, bk.label) }) {
                                         Icon(
                                             Icons.Rounded.Restore,
                                             contentDescription = "Restore backup",
@@ -543,53 +542,7 @@ fun EncryptedVaultPanel(
                 }
             }
         }
-        }
 
         Spacer(Modifier.height(24.dp))
-    }
-}
-
-@Composable
-private fun CloudSignInPromptCard(
-    title: String,
-    description: String,
-    authBusy: Boolean,
-    authError: String?,
-    onSignInWithGoogle: () -> Unit
-) {
-    StealthSectionCard(title) {
-        Text(
-            text = description,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        if (!authError.isNullOrBlank()) {
-            Text(
-                text = authError,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error
-            )
-        }
-        Button(
-            onClick = onSignInWithGoogle,
-            enabled = !authBusy,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("optional_cloud_sign_in_button"),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            if (authBusy) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimary
-                )
-            } else {
-                Icon(Icons.Rounded.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Sign in with Google")
-            }
-        }
     }
 }

@@ -30,7 +30,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
@@ -102,18 +101,12 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PhantomBrowserScreen(
-    viewModel: BrowserViewModel,
-    isSignedIn: Boolean,
-    authBusy: Boolean,
-    authError: String?,
-    onSignInWithGoogle: () -> Unit,
-    onSignOut: () -> Unit
+    viewModel: BrowserViewModel
 ) {
     val activeProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
     val profilesState by viewModel.profilesState.collectAsStateWithLifecycle()
     val backupsState by viewModel.vaultBackupsState.collectAsStateWithLifecycle()
-    val ownedSharesState by viewModel.ownedSharesState.collectAsStateWithLifecycle()
-    val receivedSharesState by viewModel.receivedSharesState.collectAsStateWithLifecycle()
+    val teamSharesState by viewModel.teamSharesState.collectAsStateWithLifecycle()
 
     val tabs by viewModel.tabs.collectAsStateWithLifecycle()
     val activeTabIdx by viewModel.activeTabIndex.collectAsStateWithLifecycle()
@@ -177,8 +170,6 @@ fun PhantomBrowserScreen(
                         activeProfile = activeProfile,
                         activeVpn = activeVpn,
                         adsBlocked = adsBlocked,
-                        isSignedIn = isSignedIn,
-                        userEmail = viewModel.currentUserEmail,
                         darkTheme = darkTheme,
                         onSelectSection = { section ->
                             scope.launch { drawerState.close() }
@@ -193,11 +184,7 @@ fun PhantomBrowserScreen(
                             viewModel.burnSession()
                         },
                         onToggleTheme = { viewModel.toggleTheme() },
-                        onCloseDrawer = { scope.launch { drawerState.close() } },
-                        onSignOut = {
-                            scope.launch { drawerState.close() }
-                            onSignOut()
-                        }
+                        onCloseDrawer = { scope.launch { drawerState.close() } }
                     )
                 }
             }
@@ -709,27 +696,19 @@ fun PhantomBrowserScreen(
                     )
 
                     SidebarSection.TEAM -> TeamCollaborationPanel(
-                        isSignedIn = isSignedIn,
-                        authBusy = authBusy,
-                        authError = authError,
-                        onSignInWithGoogle = onSignInWithGoogle,
                         activeProfile = activeProfile,
-                        ownedSharesState = ownedSharesState,
-                        receivedSharesState = receivedSharesState,
-                        onShareProfile = { e, r, n -> viewModel.shareActiveProfile(e, r, n) },
+                        teamSharesState = teamSharesState,
+                        onShareProfile = { alias, role, notes -> viewModel.shareActiveProfile(alias, role, notes) },
+                        onImportShareToken = { token -> viewModel.importSharedProfileToken(token) },
                         onUpdateRole = { id, r -> viewModel.updateTeamShareRole(id, r) },
                         onRevokeShare = { viewModel.revokeTeamShare(it) },
                         onLaunchShared = { viewModel.launchSharedProfileSession(it) }
                     )
 
                     SidebarSection.VAULT -> EncryptedVaultPanel(
-                        isSignedIn = isSignedIn,
-                        authBusy = authBusy,
-                        authError = authError,
-                        onSignInWithGoogle = onSignInWithGoogle,
                         backupsState = backupsState,
-                        onCreateBackup = { l, p -> viewModel.createEncryptedCloudBackup(l, p) },
-                        onRestoreBackup = { rec, p -> viewModel.restoreEncryptedCloudBackup(rec, p) },
+                        onCreateBackup = { l, p -> viewModel.createEncryptedBackup(l, p) },
+                        onRestoreBackup = { blob, p, lbl -> viewModel.restoreEncryptedBackup(blob, p, lbl) },
                         onDeleteBackup = { viewModel.deleteVaultBackup(it) }
                     )
 
@@ -843,15 +822,12 @@ private fun StealthRightSidebar(
     activeProfile: BrowserProfile,
     activeVpn: VpnNode?,
     adsBlocked: Int,
-    isSignedIn: Boolean,
-    userEmail: String,
     darkTheme: Boolean,
     onSelectSection: (SidebarSection) -> Unit,
     onBookmarkPage: () -> Unit,
     onBurnSession: () -> Unit,
     onToggleTheme: () -> Unit,
-    onCloseDrawer: () -> Unit,
-    onSignOut: () -> Unit
+    onCloseDrawer: () -> Unit
 ) {
     ModalDrawerSheet(
         modifier = Modifier
@@ -988,7 +964,7 @@ private fun StealthRightSidebar(
                 )
             }
 
-            // Footer: Anonymous Local Status / Account & Theme
+            // Footer: Anonymous Zero-Auth Status & Theme Toggle
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(
@@ -999,11 +975,7 @@ private fun StealthRightSidebar(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = if (isSignedIn) {
-                            userEmail.ifBlank { "Cloud Sync Active" }
-                        } else {
-                            "Anonymous Local Mode"
-                        },
+                        text = "100% Anonymous · Zero Auth",
                         fontFamily = MonoFontFamily,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1017,19 +989,6 @@ private fun StealthRightSidebar(
                             contentDescription = "Toggle theme",
                             modifier = Modifier.size(20.dp)
                         )
-                    }
-                    if (isSignedIn) {
-                        IconButton(
-                            onClick = onSignOut,
-                            modifier = Modifier.testTag("sign_out_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Logout,
-                                contentDescription = "Sign out",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
                     }
                 }
             }

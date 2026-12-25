@@ -1,10 +1,5 @@
 package com.example.data.model
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.IgnoreExtraProperties
 import kotlin.random.Random
 
 enum class OsPreset(
@@ -378,11 +373,8 @@ data class SyncedTab(
     }
 }
 
-@Keep
-@IgnoreExtraProperties
 data class BrowserProfile(
-    @DocumentId val id: String = "",
-    val ownerId: String = "",
+    val id: String = "",
     val name: String = "Stealth Default",
     val groupName: String = "Personal",
     val tags: List<String> = listOf("stealth"),
@@ -394,8 +386,8 @@ data class BrowserProfile(
     val bookmarks: List<Map<String, Any?>> = defaultBookmarks().map { it.toMap() },
     val openTabs: List<Map<String, Any?>> = listOf(SyncedTab("tab_home", "New Tab", "about:blank").toMap()),
     val encryptedSecrets: String = "",
-    val createdAt: Timestamp? = null,
-    val updatedAt: Timestamp? = null
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
 ) {
     val osPresetEnum: OsPreset get() = OsPreset.fromRaw(osTarget)
     val fingerprintConfig: FingerprintConfig get() = FingerprintConfig.fromMap(fingerprint)
@@ -418,38 +410,6 @@ data class BrowserProfile(
         }
     }
 
-    fun toCreateMap(ownerUid: String): Map<String, Any> = mapOf(
-        "ownerId" to ownerUid,
-        "name" to name.take(80).ifBlank { "Stealth Profile" },
-        "groupName" to groupName.take(60),
-        "tags" to tags.take(10).map { it.take(24) },
-        "osTarget" to osPresetEnum.name,
-        "fingerprint" to fingerprintConfig.toMap(),
-        "network" to networkConfig.toMap(),
-        "adBlockEnabled" to adBlockEnabled,
-        "extensions" to extensionList.take(20).map { it.toMap() },
-        "bookmarks" to bookmarkList.take(50).map { it.toMap() },
-        "openTabs" to syncedTabList.take(30).map { it.toMap() },
-        "encryptedSecrets" to encryptedSecrets.take(65536),
-        "createdAt" to FieldValue.serverTimestamp(),
-        "updatedAt" to FieldValue.serverTimestamp()
-    )
-
-    fun toUpdateMap(): Map<String, Any> = mapOf(
-        "name" to name.take(80).ifBlank { "Stealth Profile" },
-        "groupName" to groupName.take(60),
-        "tags" to tags.take(10).map { it.take(24) },
-        "osTarget" to osPresetEnum.name,
-        "fingerprint" to fingerprintConfig.toMap(),
-        "network" to networkConfig.toMap(),
-        "adBlockEnabled" to adBlockEnabled,
-        "extensions" to extensionList.take(20).map { it.toMap() },
-        "bookmarks" to bookmarkList.take(50).map { it.toMap() },
-        "openTabs" to syncedTabList.take(30).map { it.toMap() },
-        "encryptedSecrets" to encryptedSecrets.take(65536),
-        "updatedAt" to FieldValue.serverTimestamp()
-    )
-
     companion object {
         fun defaultBookmarks(): List<BrowserBookmark> = listOf(
             BrowserBookmark("DuckDuckGo", "https://duckduckgo.com"),
@@ -460,38 +420,30 @@ data class BrowserProfile(
     }
 }
 
-@Keep
-@IgnoreExtraProperties
 data class SharedProfileGrant(
-    @DocumentId val id: String = "",
-    val ownerId: String = "",
-    val ownerEmail: String = "",
+    val id: String = "",
     val profileId: String = "",
     val profileName: String = "",
-    val memberEmail: String = "",
+    val memberLabel: String = "",
     val role: String = ShareRole.VIEW.name,
     val osTarget: String = OsPreset.WINDOWS.name,
     val fingerprintSummary: String = "",
     val proxyHostMasked: String = "",
     val notes: String = "",
     val credentialsRedacted: Boolean = true,
-    val createdAt: Timestamp? = null,
-    val updatedAt: Timestamp? = null
+    val shareToken: String = "",
+    val createdAtMs: Long = System.currentTimeMillis()
 ) {
     val shareRoleEnum: ShareRole get() = ShareRole.fromRaw(role)
 }
 
-@Keep
-@IgnoreExtraProperties
 data class VaultBackupRecord(
-    @DocumentId val id: String = "",
-    val ownerId: String = "",
+    val id: String = "",
     val label: String = "",
     val profileCount: Long = 0L,
     val encryptedBlob: String = "",
     val checksumSha256: String = "",
-    val createdAt: Timestamp? = null,
-    val updatedAt: Timestamp? = null
+    val createdAtMs: Long = System.currentTimeMillis()
 )
 
 data class VpnNode(

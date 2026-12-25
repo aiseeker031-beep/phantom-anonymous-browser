@@ -1,8 +1,5 @@
 <resources>
     <string name="app_name">Phantom</string>
-    <string name="auth_tagline">Zero-trace anonymous browser · Encrypted profile sync</string>
-    <string name="auth_sign_in_google">Sign in with Google</string>
-    <string name="auth_footer_note">End-to-end encrypted profiles, cookies &amp; team permissions</string>
     <string name="vpn_button_desc">Open VPN location selector</string>
     <string name="address_bar_placeholder">Search privately or enter URL</string>
     <string name="adblock_shield_desc">Ad and tracker blocker status</string>

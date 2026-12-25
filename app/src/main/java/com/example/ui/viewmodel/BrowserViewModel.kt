@@ -1,10 +1,9 @@
 package com.example.ui.viewmodel
 
-import android.util.Log
+import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.crypto.StealthCryptoManager
-import com.example.data.firebase.PhantomCloudRepository
 import com.example.data.local.LocalProfileStore
 import com.example.data.model.ApiLogEntry
 import com.example.data.model.BrowserBookmark
@@ -14,7 +13,6 @@ import com.example.data.model.FingerprintConfig
 import com.example.data.model.NetworkMaskConfig
 import com.example.data.model.OsPreset
 import com.example.data.model.ProfileExtension
-import com.example.data.model.ProfileSecrets
 import com.example.data.model.ProxyProtocol
 import com.example.data.model.ShareRole
 import com.example.data.model.SharedProfileGrant
@@ -28,8 +26,6 @@ import com.example.engine.FingerprintScriptEngine
 import com.example.engine.FreeProxyVpnManager
 import com.example.engine.LocalAutomationServer
 import com.example.engine.ProxyCheckResult
-import com.google.firebase.firestore.FirebaseFirestoreException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -40,8 +36,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -76,132 +70,39 @@ enum class SidebarSection {
 }
 
 class BrowserViewModel(
-    private val cloudRepository: PhantomCloudRepository,
     private val localProfileStore: LocalProfileStore,
     private val cryptoManager: StealthCryptoManager,
     private val vpnManager: FreeProxyVpnManager,
-    val adBlockEngine: AdBlockEngine,
-    val currentUserId: String,
-    val currentUserEmail: String
+    val adBlockEngine: AdBlockEngine
 ) : ViewModel() {
 
-    val isCloudSignedIn: Boolean = currentUserId.isNotBlank()
-    private val secretsKeyScope: String = currentUserId.ifBlank { "phantom_local_device_vault" }
-
-    private var seededDefaultProfile = false
+    private val localSecretsPassphrase = "phantom_local_hardware_vault"
     private var cookieRobotJob: Job? = null
 
-    private val initialLocalProfiles: List<BrowserProfile> =
-        if (!isCloudSignedIn) localProfileStore.loadProfilesSync() else emptyList()
+    private val initialProfiles: List<BrowserProfile> = localProfileStore.loadProfilesSync()
+    private val initialBackups: List<VaultBackupRecord> = localProfileStore.loadBackupsSync()
+    private val initialShares: List<SharedProfileGrant> = localProfileStore.loadSharesSync()
 
-    private val _localProfiles = MutableStateFlow(initialLocalProfiles)
+    private val _profiles = MutableStateFlow(initialProfiles)
+    private val _backups = MutableStateFlow(initialBackups)
+    private val _teamShares = MutableStateFlow(initialShares)
 
-    // --- Active Profile & Tabs State (initialized before stream bindings) ---
+    val profilesState: StateFlow<UiState<List<BrowserProfile>>> = _profiles
+        .map<List<BrowserProfile>, UiState<List<BrowserProfile>>> { UiState.Success(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(initialProfiles))
 
-    private val _activeProfileId = MutableStateFlow(initialLocalProfiles.firstOrNull()?.id.orEmpty())
-    private val _activeProfile = MutableStateFlow(
-        initialLocalProfiles.firstOrNull() ?: BrowserProfile(ownerId = currentUserId.ifBlank { "local_anonymous" })
-    )
+    val vaultBackupsState: StateFlow<UiState<List<VaultBackupRecord>>> = _backups
+        .map<List<VaultBackupRecord>, UiState<List<VaultBackupRecord>>> { UiState.Success(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(initialBackups))
+
+    val teamSharesState: StateFlow<UiState<List<SharedProfileGrant>>> = _teamShares
+        .map<List<SharedProfileGrant>, UiState<List<SharedProfileGrant>>> { UiState.Success(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(initialShares))
+
+    // --- Active Profile & Tabs State ---
+
+    private val _activeProfile = MutableStateFlow(initialProfiles.first())
     val activeProfile: StateFlow<BrowserProfile> = _activeProfile.asStateFlow()
-
-    // --- Profiles & Cloud Streams (Zero Firestore listeners when browsing anonymously) ---
-
-    val profilesState: StateFlow<UiState<List<BrowserProfile>>> =
-        if (isCloudSignedIn) {
-            cloudRepository.observeProfiles(currentUserId)
-                .map<List<BrowserProfile>, UiState<List<BrowserProfile>>> { list ->
-                    if (list.isEmpty() && !seededDefaultProfile) {
-                        seededDefaultProfile = true
-                        viewModelScope.launch {
-                            cloudRepository.createProfile(
-                                BrowserProfile(
-                                    ownerId = currentUserId,
-                                    name = "Stealth Default",
-                                    groupName = "Core",
-                                    tags = listOf("default", "clean")
-                                )
-                            )
-                        }
-                    } else if (list.isNotEmpty()) {
-                        val activeId = _activeProfileId.value
-                        val matched = list.firstOrNull { it.id == activeId } ?: list.first()
-                        if (activeId != matched.id) {
-                            _activeProfileId.value = matched.id
-                        }
-                        _activeProfile.value = matched
-                    }
-                    UiState.Success(list)
-                }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val rootError = firestoreError ?: error
-                    Log.w(TAG, "Error observing profiles", rootError)
-                    emit(UiState.Error(rootError.message ?: "Failed to sync profiles"))
-                }
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
-        } else {
-            _localProfiles
-                .map<List<BrowserProfile>, UiState<List<BrowserProfile>>> { UiState.Success(it) }
-                .stateIn(
-                    viewModelScope,
-                    SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
-                    UiState.Success(initialLocalProfiles)
-                )
-        }
-
-    val vaultBackupsState: StateFlow<UiState<List<VaultBackupRecord>>> =
-        if (isCloudSignedIn) {
-            cloudRepository.observeVaultBackups(currentUserId)
-                .map<List<VaultBackupRecord>, UiState<List<VaultBackupRecord>>> { UiState.Success(it) }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    emit(UiState.Error((firestoreError ?: error).message ?: "Failed to load backups"))
-                }
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
-        } else {
-            flowOf<UiState<List<VaultBackupRecord>>>(UiState.Success(emptyList()))
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
-        }
-
-    val ownedSharesState: StateFlow<UiState<List<SharedProfileGrant>>> =
-        if (isCloudSignedIn) {
-            cloudRepository.observeOwnedShares(currentUserId)
-                .map<List<SharedProfileGrant>, UiState<List<SharedProfileGrant>>> { UiState.Success(it) }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    emit(UiState.Error((firestoreError ?: error).message ?: "Failed to load team shares"))
-                }
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
-        } else {
-            flowOf<UiState<List<SharedProfileGrant>>>(UiState.Success(emptyList()))
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
-        }
-
-    val receivedSharesState: StateFlow<UiState<List<SharedProfileGrant>>> =
-        if (isCloudSignedIn && currentUserEmail.isNotBlank()) {
-            cloudRepository.observeReceivedShares(currentUserEmail)
-                .map<List<SharedProfileGrant>, UiState<List<SharedProfileGrant>>> { UiState.Success(it) }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    emit(UiState.Error((firestoreError ?: error).message ?: "Failed to load shared profiles"))
-                }
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
-        } else {
-            flowOf<UiState<List<SharedProfileGrant>>>(UiState.Success(emptyList()))
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
-        }
 
     private val _tabs = MutableStateFlow(listOf(BrowserTabState(tabId = "tab_initial")))
     val tabs: StateFlow<List<BrowserTabState>> = _tabs.asStateFlow()
@@ -278,9 +179,8 @@ class BrowserViewModel(
             }
 
             override fun profilesJson(): JSONArray {
-                val list = (profilesState.value as? UiState.Success)?.data.orEmpty()
                 return JSONArray().apply {
-                    list.forEach { p ->
+                    _profiles.value.forEach { p ->
                         put(
                             JSONObject().apply {
                                 put("id", p.id)
@@ -315,7 +215,6 @@ class BrowserViewModel(
     val automationLogs: StateFlow<List<ApiLogEntry>> = automationServer.logs
 
     init {
-        // Auto-refresh & strictly verify working residential/elite proxies every time browser starts
         refreshVpnLocations(silent = true)
     }
 
@@ -379,7 +278,6 @@ class BrowserViewModel(
                 postStatus("Re-verifying ${node.locationName} tunnel...")
                 val checked = vpnManager.verifyNodeStillAlive(node)
                 if (checked == null) {
-                    // Proxy went offline since last scan — immediately remove dead node!
                     _vpnNodes.value = _vpnNodes.value.filterNot { it.id == node.id }
                     postStatus("${node.locationName} went offline and was removed — select another verified proxy")
                     return@launch
@@ -403,8 +301,7 @@ class BrowserViewModel(
             } else {
                 net
             }
-            val updatedProfile = profile.copy(network = updatedNet.toMap())
-            persistActiveProfile(updatedProfile)
+            persistActiveProfile(profile.copy(network = updatedNet.toMap()))
 
             vpnManager.applyWebViewProxy(liveNode.protocol, liveNode.host, liveNode.port) { ok, msg ->
                 val tier = if (liveNode.residential) "RES·${liveNode.anonymityLevel}" else liveNode.anonymityLevel
@@ -587,20 +484,12 @@ class BrowserViewModel(
         val current = _activeProfile.value
         val nextOs = osPreset ?: current.osPresetEnum
         val nextFp = transform(current.fingerprintConfig)
-        val updated = current.copy(
-            osTarget = nextOs.name,
-            fingerprint = nextFp.toMap()
-        )
-        persistActiveProfile(updated)
+        persistActiveProfile(current.copy(osTarget = nextOs.name, fingerprint = nextFp.toMap()))
     }
 
     fun randomizeFingerprint(osPreset: OsPreset = _activeProfile.value.osPresetEnum) {
         val fresh = FingerprintConfig.randomizedFor(osPreset)
-        val updated = _activeProfile.value.copy(
-            osTarget = osPreset.name,
-            fingerprint = fresh.toMap()
-        )
-        persistActiveProfile(updated)
+        persistActiveProfile(_activeProfile.value.copy(osTarget = osPreset.name, fingerprint = fresh.toMap()))
         postStatus("Randomized consistent ${osPreset.displayName} fingerprint")
     }
 
@@ -613,20 +502,15 @@ class BrowserViewModel(
         val nextNet = transform(current.networkConfig)
         var nextEncrypted = current.encryptedSecrets
         if (proxyUser != null || proxyPass != null) {
-            val existingSecrets = cryptoManager.decryptSecrets(current.encryptedSecrets, secretsKeyScope)
+            val existingSecrets = cryptoManager.decryptSecrets(current.encryptedSecrets, localSecretsPassphrase)
             val merged = existingSecrets.copy(
                 proxyUsername = proxyUser ?: existingSecrets.proxyUsername,
                 proxyPassword = proxyPass ?: existingSecrets.proxyPassword
             )
-            nextEncrypted = cryptoManager.encryptSecrets(merged, secretsKeyScope)
+            nextEncrypted = cryptoManager.encryptSecrets(merged, localSecretsPassphrase)
         }
-        val updated = current.copy(
-            network = nextNet.toMap(),
-            encryptedSecrets = nextEncrypted
-        )
-        persistActiveProfile(updated)
+        persistActiveProfile(current.copy(network = nextNet.toMap(), encryptedSecrets = nextEncrypted))
 
-        // Apply per-profile proxy directly to WebView if configured
         if (nextNet.proxyProtocol != ProxyProtocol.DIRECT && nextNet.proxyHost.isNotBlank() && nextNet.proxyPort in 1..65535) {
             vpnManager.applyWebViewProxy(nextNet.proxyProtocol, nextNet.proxyHost, nextNet.proxyPort) { _, msg ->
                 postStatus(msg)
@@ -657,16 +541,11 @@ class BrowserViewModel(
         if (target.id == _activeProfile.value.id) return
         val outgoingId = _activeProfile.value.id
 
-        // 1. Save outgoing profile isolated cookies & local snapshot
         if (outgoingId.isNotBlank()) {
-            val outgoingCookies = exportCurrentCookiesJson()
-            cryptoManager.saveIsolatedCookieSnapshot(outgoingId, outgoingCookies)
+            cryptoManager.saveIsolatedCookieSnapshot(outgoingId, exportCurrentCookiesJson())
         }
 
-        // 2. Switch active profile & isolate WebView storage/cookies
-        _activeProfileId.value = target.id
         _activeProfile.value = target
-
         val restoredTabs = target.syncedTabList.map {
             BrowserTabState(tabId = it.tabId.ifBlank { "tab_${UUID.randomUUID().toString().take(6)}" }, title = it.title, url = it.url)
         }.ifEmpty { listOf(BrowserTabState("tab_home")) }
@@ -677,7 +556,6 @@ class BrowserViewModel(
         val incomingCookies = cryptoManager.loadIsolatedCookieSnapshot(target.id)
         _webViewCommands.tryEmit(WebViewCommand.PurgeAndReset(incomingCookies))
 
-        // 3. Apply target profile's per-profile proxy if set
         val net = target.networkConfig
         if (net.proxyProtocol != ProxyProtocol.DIRECT && net.proxyHost.isNotBlank() && net.proxyPort in 1..65535) {
             _activeVpnNode.value = null
@@ -693,27 +571,17 @@ class BrowserViewModel(
         viewModelScope.launch {
             val tags = tagsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(10)
             val profile = BrowserProfile(
-                id = if (isCloudSignedIn) "" else "local_${UUID.randomUUID().toString().take(10)}",
-                ownerId = currentUserId.ifBlank { "local_anonymous" },
+                id = "prof_${UUID.randomUUID().toString().take(10)}",
                 name = name.trim().ifBlank { "Profile ${System.currentTimeMillis() % 1000}" },
                 groupName = groupName.trim().ifBlank { "General" },
                 tags = tags,
                 osTarget = osPreset.name,
                 fingerprint = FingerprintConfig.randomizedFor(osPreset).toMap()
             )
-            if (isCloudSignedIn) {
-                val res = cloudRepository.createProfile(profile)
-                if (res.isSuccess) {
-                    postStatus("Created isolated profile '${profile.name}'")
-                } else {
-                    postStatus("Failed to create profile: ${res.exceptionOrNull()?.localizedMessage}")
-                }
-            } else {
-                val updatedList = _localProfiles.value + profile
-                _localProfiles.value = updatedList
-                localProfileStore.saveProfiles(updatedList)
-                postStatus("Created isolated local profile '${profile.name}'")
-            }
+            val updated = _profiles.value + profile
+            _profiles.value = updated
+            localProfileStore.saveProfiles(updated)
+            postStatus("Created isolated profile '${profile.name}'")
         }
     }
 
@@ -725,8 +593,7 @@ class BrowserViewModel(
             val batch = (1..safeCount).map { idx ->
                 val os = presets[(idx - 1) % presets.size]
                 BrowserProfile(
-                    id = if (isCloudSignedIn) "" else "local_${UUID.randomUUID().toString().take(10)}",
-                    ownerId = currentUserId.ifBlank { "local_anonymous" },
+                    id = "prof_${UUID.randomUUID().toString().take(10)}",
                     name = "${prefix.trim().ifBlank { "Stealth" }} #$idx",
                     groupName = groupName.trim().ifBlank { "Bulk Batch" },
                     tags = tags,
@@ -734,48 +601,28 @@ class BrowserViewModel(
                     fingerprint = FingerprintConfig.randomizedFor(os).toMap()
                 )
             }
-            if (isCloudSignedIn) {
-                val res = cloudRepository.bulkCreateProfiles(batch)
-                if (res.isSuccess) {
-                    postStatus("Bulk created ${res.getOrDefault(safeCount)} isolated profiles")
-                } else {
-                    postStatus("Bulk creation failed: ${res.exceptionOrNull()?.localizedMessage}")
-                }
-            } else {
-                val updatedList = _localProfiles.value + batch
-                _localProfiles.value = updatedList
-                localProfileStore.saveProfiles(updatedList)
-                postStatus("Bulk created ${batch.size} isolated local profiles")
-            }
+            val updated = _profiles.value + batch
+            _profiles.value = updated
+            localProfileStore.saveProfiles(updated)
+            postStatus("Bulk created ${batch.size} isolated profiles")
         }
     }
 
     fun deleteProfile(profile: BrowserProfile) {
-        val list = (profilesState.value as? UiState.Success)?.data.orEmpty()
+        val list = _profiles.value
         if (list.size <= 1) {
             postStatus("Keep at least one active profile")
             return
         }
         viewModelScope.launch {
-            if (isCloudSignedIn) {
-                val res = cloudRepository.deleteProfile(profile.id)
-                if (res.isSuccess) {
-                    cryptoManager.purgeProfileStorage(profile.id)
-                    postStatus("Deleted profile '${profile.name}' & purged local storage")
-                } else {
-                    postStatus("Delete failed: ${res.exceptionOrNull()?.localizedMessage}")
-                }
-            } else {
-                val updatedList = _localProfiles.value.filterNot { it.id == profile.id }
-                _localProfiles.value = updatedList
-                if (_activeProfile.value.id == profile.id && updatedList.isNotEmpty()) {
-                    _activeProfileId.value = updatedList.first().id
-                    _activeProfile.value = updatedList.first()
-                }
-                localProfileStore.saveProfiles(updatedList)
-                cryptoManager.purgeProfileStorage(profile.id)
-                postStatus("Deleted local profile '${profile.name}' & purged storage")
+            val updated = list.filterNot { it.id == profile.id }
+            _profiles.value = updated
+            if (_activeProfile.value.id == profile.id && updated.isNotEmpty()) {
+                _activeProfile.value = updated.first()
             }
+            localProfileStore.saveProfiles(updated)
+            cryptoManager.purgeProfileStorage(profile.id)
+            postStatus("Deleted profile '${profile.name}' & purged isolated storage")
         }
     }
 
@@ -783,9 +630,7 @@ class BrowserViewModel(
 
     fun toggleExtension(extId: String) {
         val current = _activeProfile.value
-        val next = current.extensionList.map {
-            if (it.id == extId) it.copy(enabled = !it.enabled) else it
-        }
+        val next = current.extensionList.map { if (it.id == extId) it.copy(enabled = !it.enabled) else it }
         persistActiveProfile(current.copy(extensions = next.map { it.toMap() }))
     }
 
@@ -832,8 +677,7 @@ class BrowserViewModel(
         }
         CookieTransferCodec.applyCookiesToWebView(parsed)
         val json = CookieTransferCodec.entriesToJson(parsed)
-        val pid = _activeProfile.value.id.ifBlank { "default" }
-        cryptoManager.saveIsolatedCookieSnapshot(pid, json)
+        cryptoManager.saveIsolatedCookieSnapshot(_activeProfile.value.id.ifBlank { "default" }, json)
         postStatus("Imported ${parsed.size} cookies into ${_activeProfile.value.name}")
         return parsed.size
     }
@@ -859,8 +703,7 @@ class BrowserViewModel(
                 )
                 delay(1400L)
             }
-            val pid = _activeProfile.value.id.ifBlank { "default" }
-            cryptoManager.saveIsolatedCookieSnapshot(pid, exportCurrentCookiesJson())
+            cryptoManager.saveIsolatedCookieSnapshot(_activeProfile.value.id.ifBlank { "default" }, exportCurrentCookiesJson())
             _cookieRobotRunning.value = false
             _cookieRobotProgress.value = "Warm-up complete (${sites.size} sites visited)"
             postStatus("Cookie Robot warmed ${sites.size} sites in ${_activeProfile.value.name}")
@@ -886,11 +729,7 @@ class BrowserViewModel(
     }
 
     fun toggleAutomationServer() {
-        if (automationServer.running.value) {
-            automationServer.stop()
-        } else {
-            automationServer.start()
-        }
+        if (automationServer.running.value) automationServer.stop() else automationServer.start()
     }
 
     fun runHeadlessFetchTest(url: String) {
@@ -901,14 +740,10 @@ class BrowserViewModel(
         }
     }
 
-    // --- Encrypted Cloud Vault Backup & Restore ---
+    // --- E2EE Local & Portable Encrypted Vault Backup/Restore (Zero Cloud Account Needed) ---
 
-    fun createEncryptedCloudBackup(label: String, passphrase: String) {
-        if (!isCloudSignedIn) {
-            postStatus("Sign in with Google inside Cloud Vault to upload encrypted backups")
-            return
-        }
-        val profiles = (profilesState.value as? UiState.Success)?.data.orEmpty()
+    fun createEncryptedBackup(label: String, passphrase: String) {
+        val profiles = _profiles.value
         if (passphrase.length < 4) {
             postStatus("Use a vault passphrase of at least 4 characters")
             return
@@ -929,18 +764,27 @@ class BrowserViewModel(
             }
             val encrypted = cryptoManager.encryptForCloud(payloadArray.toString(), passphrase)
             val checksum = cryptoManager.sha256Hex(encrypted)
-            val res = cloudRepository.saveVaultBackup(label, profiles.size, encrypted, checksum)
-            if (res.isSuccess) {
-                postStatus("Encrypted cloud backup saved (${profiles.size} profiles · AES-256-GCM)")
-            } else {
-                postStatus("Backup failed: ${res.exceptionOrNull()?.localizedMessage}")
-            }
+            val record = VaultBackupRecord(
+                id = "bk_${UUID.randomUUID().toString().take(10)}",
+                label = label.trim().ifBlank { "Encrypted Snapshot" },
+                profileCount = profiles.size.toLong(),
+                encryptedBlob = encrypted,
+                checksumSha256 = checksum
+            )
+            val updated = listOf(record) + _backups.value
+            _backups.value = updated
+            localProfileStore.saveBackups(updated)
+            postStatus("Saved AES-256-GCM encrypted backup (${profiles.size} profiles)")
         }
     }
 
-    fun restoreEncryptedCloudBackup(record: VaultBackupRecord, passphrase: String) {
+    fun restoreEncryptedBackup(encryptedBlob: String, passphrase: String, label: String = "Imported Vault") {
+        if (encryptedBlob.isBlank() || passphrase.length < 4) {
+            postStatus("Provide both the encrypted backup string and passphrase")
+            return
+        }
         viewModelScope.launch(Dispatchers.Default) {
-            val decrypted = cryptoManager.decryptFromCloud(record.encryptedBlob, passphrase)
+            val decrypted = cryptoManager.decryptFromCloud(encryptedBlob.trim(), passphrase)
             if (decrypted == null) {
                 postStatus("Decryption failed · Verify vault passphrase")
                 return@launch
@@ -956,7 +800,7 @@ class BrowserViewModel(
                 val os = OsPreset.fromRaw(obj.optString("osTarget"))
                 restored.add(
                     BrowserProfile(
-                        ownerId = currentUserId,
+                        id = "prof_${UUID.randomUUID().toString().take(10)}",
                         name = "${obj.optString("name", "Restored")} (Restored)",
                         groupName = obj.optString("groupName", "Restored"),
                         osTarget = os.name,
@@ -965,60 +809,120 @@ class BrowserViewModel(
                     )
                 )
             }
-            val res = cloudRepository.bulkCreateProfiles(restored)
-            if (res.isSuccess) {
-                postStatus("Restored ${restored.size} encrypted profiles from '${record.label}'")
-            } else {
-                postStatus("Restore failed: ${res.exceptionOrNull()?.localizedMessage}")
-            }
+            val updated = _profiles.value + restored
+            _profiles.value = updated
+            localProfileStore.saveProfiles(updated)
+            postStatus("Restored ${restored.size} encrypted profiles from '$label'")
         }
     }
 
     fun deleteVaultBackup(backupId: String) {
         viewModelScope.launch {
-            cloudRepository.deleteVaultBackup(backupId)
+            val updated = _backups.value.filterNot { it.id == backupId }
+            _backups.value = updated
+            localProfileStore.saveBackups(updated)
+            postStatus("Deleted encrypted vault snapshot")
         }
     }
 
-    // --- Team Collaboration & Role Permissions ---
+    // --- Portable Redacted Team Collaboration & Role Permissions (Zero Account Needed) ---
 
-    fun shareActiveProfile(memberEmail: String, role: ShareRole, notes: String) {
-        if (!isCloudSignedIn) {
-            postStatus("Sign in with Google inside Team Roles to share profiles")
+    fun shareActiveProfile(memberLabel: String, role: ShareRole, notes: String) {
+        val label = memberLabel.trim()
+        if (label.isBlank()) {
+            postStatus("Enter a teammate handle or alias")
             return
         }
         viewModelScope.launch {
-            val res = cloudRepository.shareProfileWithMember(
-                profile = _activeProfile.value,
-                memberEmail = memberEmail,
-                role = role,
-                notes = notes
+            val profile = _activeProfile.value
+            val shareId = "shr_${UUID.randomUUID().toString().take(10)}"
+            val payload = JSONObject().apply {
+                put("v", 1)
+                put("profileName", profile.name)
+                put("memberLabel", label)
+                put("role", role.name)
+                put("osTarget", profile.osPresetEnum.name)
+                put("fingerprintSummary", profile.fingerprintSummary())
+                put("proxyHostMasked", profile.maskedProxySummary())
+                put("notes", notes.trim())
+                put("credentialsRedacted", true)
+            }.toString()
+            val token = "PHANTOM-SHARE-v1:${Base64.encodeToString(payload.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)}"
+
+            val grant = SharedProfileGrant(
+                id = shareId,
+                profileId = profile.id,
+                profileName = profile.name,
+                memberLabel = label,
+                role = role.name,
+                osTarget = profile.osPresetEnum.name,
+                fingerprintSummary = profile.fingerprintSummary(),
+                proxyHostMasked = profile.maskedProxySummary(),
+                notes = notes.trim(),
+                credentialsRedacted = true,
+                shareToken = token
             )
-            if (res.isSuccess) {
-                postStatus("Shared '${_activeProfile.value.name}' (${role.label} · credentials redacted)")
-            } else {
-                postStatus("Share failed: ${res.exceptionOrNull()?.localizedMessage}")
+            val updated = listOf(grant) + _teamShares.value
+            _teamShares.value = updated
+            localProfileStore.saveShares(updated)
+            postStatus("Created redacted ${role.label} share package for $label")
+        }
+    }
+
+    fun importSharedProfileToken(rawToken: String) {
+        val cleaned = rawToken.trim()
+        if (!cleaned.startsWith("PHANTOM-SHARE-v1:")) {
+            postStatus("Invalid share package — must start with PHANTOM-SHARE-v1:")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val decoded = String(
+                    Base64.decode(cleaned.removePrefix("PHANTOM-SHARE-v1:"), Base64.DEFAULT),
+                    Charsets.UTF_8
+                )
+                val obj = JSONObject(decoded)
+                val role = ShareRole.fromRaw(obj.optString("role"))
+                val os = OsPreset.fromRaw(obj.optString("osTarget"))
+                val grant = SharedProfileGrant(
+                    id = "imp_${UUID.randomUUID().toString().take(10)}",
+                    profileName = obj.optString("profileName", "Shared Profile"),
+                    memberLabel = obj.optString("memberLabel", "Teammate"),
+                    role = role.name,
+                    osTarget = os.name,
+                    fingerprintSummary = obj.optString("fingerprintSummary"),
+                    proxyHostMasked = obj.optString("proxyHostMasked", "Credentials redacted"),
+                    notes = obj.optString("notes"),
+                    credentialsRedacted = true,
+                    shareToken = cleaned
+                )
+                val updated = listOf(grant) + _teamShares.value
+                _teamShares.value = updated
+                localProfileStore.saveShares(updated)
+                postStatus("Imported redacted share '${grant.profileName}' (${role.label})")
+            } catch (_: Exception) {
+                postStatus("Could not decode team share package")
             }
         }
     }
 
     fun updateTeamShareRole(shareId: String, newRole: ShareRole) {
         viewModelScope.launch {
-            val res = cloudRepository.updateShareRole(shareId, newRole)
-            if (res.isSuccess) {
-                postStatus("Updated team permission to ${newRole.label}")
-            } else {
-                postStatus("Permission update failed: ${res.exceptionOrNull()?.localizedMessage}")
+            val updated = _teamShares.value.map {
+                if (it.id == shareId) it.copy(role = newRole.name) else it
             }
+            _teamShares.value = updated
+            localProfileStore.saveShares(updated)
+            postStatus("Updated team permission to ${newRole.label}")
         }
     }
 
     fun revokeTeamShare(shareId: String) {
         viewModelScope.launch {
-            val res = cloudRepository.revokeShare(shareId)
-            if (res.isSuccess) {
-                postStatus("Team access revoked")
-            }
+            val updated = _teamShares.value.filterNot { it.id == shareId }
+            _teamShares.value = updated
+            localProfileStore.saveShares(updated)
+            postStatus("Team share package revoked")
         }
     }
 
@@ -1026,14 +930,12 @@ class BrowserViewModel(
         val os = OsPreset.fromRaw(grant.osTarget)
         val ephemeral = BrowserProfile(
             id = "shared_${grant.id}",
-            ownerId = currentUserId,
             name = "${grant.profileName} (${grant.shareRoleEnum.name})",
-            groupName = "Shared by ${grant.ownerEmail}",
+            groupName = "Team · ${grant.memberLabel}",
             osTarget = os.name,
             fingerprint = FingerprintConfig.randomizedFor(os).toMap()
         )
         _activeProfile.value = ephemeral
-        _activeProfileId.value = ephemeral.id
         closeSection()
         postStatus("Launched redacted team session: ${grant.profileName}")
     }
@@ -1041,21 +943,14 @@ class BrowserViewModel(
     // --- Helpers ---
 
     private fun persistActiveProfile(updated: BrowserProfile) {
-        _activeProfile.value = updated
-        if (updated.id.isNotBlank() && !updated.id.startsWith("shared_")) {
+        val stamped = updated.copy(updatedAtMs = System.currentTimeMillis())
+        _activeProfile.value = stamped
+        if (stamped.id.isNotBlank() && !stamped.id.startsWith("shared_")) {
             viewModelScope.launch {
-                if (isCloudSignedIn) {
-                    val res = cloudRepository.updateProfile(updated)
-                    if (res.isFailure) {
-                        Log.w(TAG, "Profile update failed", res.exceptionOrNull())
-                    }
-                } else {
-                    val updatedList = _localProfiles.value.map {
-                        if (it.id == updated.id) updated else it
-                    }.ifEmpty { listOf(updated) }
-                    _localProfiles.value = updatedList
-                    localProfileStore.saveProfiles(updatedList)
-                }
+                val nextList = _profiles.value.map { if (it.id == stamped.id) stamped else it }
+                    .ifEmpty { listOf(stamped) }
+                _profiles.value = nextList
+                localProfileStore.saveProfiles(nextList)
             }
         }
     }
@@ -1093,7 +988,6 @@ class BrowserViewModel(
     }
 
     private companion object {
-        const val TAG = "BrowserViewModel"
         const val STOP_TIMEOUT_MS = 5000L
     }
 }

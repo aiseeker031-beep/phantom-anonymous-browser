@@ -9,7 +9,10 @@ import com.example.data.model.FingerprintConfig
 import com.example.data.model.NetworkMaskConfig
 import com.example.data.model.OsPreset
 import com.example.data.model.ProfileExtension
+import com.example.data.model.ShareRole
+import com.example.data.model.SharedProfileGrant
 import com.example.data.model.SyncedTab
+import com.example.data.model.VaultBackupRecord
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -17,20 +20,24 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * Hardware-keystore AES-256-GCM encrypted local store for anonymous browser profiles,
- * allowing Phantom to launch directly into the browser without requiring any sign-in.
+ * Hardware-Keystore AES-256-GCM encrypted local store for profiles, vault backups,
+ * and redacted team share packages — 100% standalone with zero Google/cloud dependencies.
  */
 class LocalProfileStore(
     context: Context,
     private val cryptoManager: StealthCryptoManager
 ) {
-    private val storeFile: File = File(context.applicationContext.filesDir, "phantom_local_profiles.enc")
+    private val filesDir: File = context.applicationContext.filesDir
+    private val profilesFile: File = File(filesDir, "phantom_local_profiles.enc")
+    private val backupsFile: File = File(filesDir, "phantom_local_vault.enc")
+    private val sharesFile: File = File(filesDir, "phantom_local_shares.enc")
+
+    // --- Profiles ---
 
     fun loadProfilesSync(): List<BrowserProfile> {
         return try {
-            if (!storeFile.exists()) return listOf(defaultLocalProfile())
-            val encrypted = storeFile.readText()
-            val rawJson = cryptoManager.decryptLocal(encrypted)
+            if (!profilesFile.exists()) return listOf(defaultLocalProfile())
+            val rawJson = cryptoManager.decryptLocal(profilesFile.readText())
             if (rawJson.isBlank()) return listOf(defaultLocalProfile())
             val arr = JSONArray(rawJson)
             val result = mutableListOf<BrowserProfile>()
@@ -40,7 +47,7 @@ class LocalProfileStore(
             }
             result.ifEmpty { listOf(defaultLocalProfile()) }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to load local encrypted profiles; restoring default", e)
+            Log.w(TAG, "Failed to load encrypted profiles; restoring default", e)
             listOf(defaultLocalProfile())
         }
     }
@@ -50,17 +57,119 @@ class LocalProfileStore(
             val arr = JSONArray()
             profiles.forEach { arr.put(profileToJson(it)) }
             val encrypted = cryptoManager.encryptLocal(arr.toString())
-            if (encrypted.isNotBlank()) {
-                storeFile.writeText(encrypted)
+            if (encrypted.isNotBlank()) profilesFile.writeText(encrypted)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to save encrypted profiles", e)
+        }
+    }
+
+    // --- Encrypted Vault Backups ---
+
+    fun loadBackupsSync(): List<VaultBackupRecord> {
+        return try {
+            if (!backupsFile.exists()) return emptyList()
+            val rawJson = cryptoManager.decryptLocal(backupsFile.readText())
+            if (rawJson.isBlank()) return emptyList()
+            val arr = JSONArray(rawJson)
+            (0 until arr.length()).mapNotNull { idx ->
+                val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
+                VaultBackupRecord(
+                    id = obj.optString("id"),
+                    label = obj.optString("label", "Encrypted Snapshot"),
+                    profileCount = obj.optLong("profileCount", 0L),
+                    encryptedBlob = obj.optString("encryptedBlob"),
+                    checksumSha256 = obj.optString("checksumSha256"),
+                    createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis())
+                )
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to save local encrypted profiles", e)
+            Log.w(TAG, "Failed to load local vault backups", e)
+            emptyList()
+        }
+    }
+
+    suspend fun saveBackups(backups: List<VaultBackupRecord>) = withContext(Dispatchers.IO) {
+        try {
+            val arr = JSONArray()
+            backups.forEach { bk ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", bk.id)
+                        put("label", bk.label)
+                        put("profileCount", bk.profileCount)
+                        put("encryptedBlob", bk.encryptedBlob)
+                        put("checksumSha256", bk.checksumSha256)
+                        put("createdAtMs", bk.createdAtMs)
+                    }
+                )
+            }
+            val encrypted = cryptoManager.encryptLocal(arr.toString())
+            if (encrypted.isNotBlank()) backupsFile.writeText(encrypted)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to save local vault backups", e)
+        }
+    }
+
+    // --- Redacted Team Share Grants ---
+
+    fun loadSharesSync(): List<SharedProfileGrant> {
+        return try {
+            if (!sharesFile.exists()) return emptyList()
+            val rawJson = cryptoManager.decryptLocal(sharesFile.readText())
+            if (rawJson.isBlank()) return emptyList()
+            val arr = JSONArray(rawJson)
+            (0 until arr.length()).mapNotNull { idx ->
+                val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
+                SharedProfileGrant(
+                    id = obj.optString("id"),
+                    profileId = obj.optString("profileId"),
+                    profileName = obj.optString("profileName"),
+                    memberLabel = obj.optString("memberLabel"),
+                    role = ShareRole.fromRaw(obj.optString("role")).name,
+                    osTarget = OsPreset.fromRaw(obj.optString("osTarget")).name,
+                    fingerprintSummary = obj.optString("fingerprintSummary"),
+                    proxyHostMasked = obj.optString("proxyHostMasked"),
+                    notes = obj.optString("notes"),
+                    credentialsRedacted = true,
+                    shareToken = obj.optString("shareToken"),
+                    createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis())
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to load local share grants", e)
+            emptyList()
+        }
+    }
+
+    suspend fun saveShares(shares: List<SharedProfileGrant>) = withContext(Dispatchers.IO) {
+        try {
+            val arr = JSONArray()
+            shares.forEach { g ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", g.id)
+                        put("profileId", g.profileId)
+                        put("profileName", g.profileName)
+                        put("memberLabel", g.memberLabel)
+                        put("role", g.role)
+                        put("osTarget", g.osTarget)
+                        put("fingerprintSummary", g.fingerprintSummary)
+                        put("proxyHostMasked", g.proxyHostMasked)
+                        put("notes", g.notes)
+                        put("shareToken", g.shareToken)
+                        put("createdAtMs", g.createdAtMs)
+                    }
+                )
+            }
+            val encrypted = cryptoManager.encryptLocal(arr.toString())
+            if (encrypted.isNotBlank()) sharesFile.writeText(encrypted)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to save local share grants", e)
         }
     }
 
     private fun defaultLocalProfile(): BrowserProfile = BrowserProfile(
         id = "local_default",
-        ownerId = LOCAL_OWNER_ID,
         name = "Stealth Default",
         groupName = "Core",
         tags = listOf("default", "anonymous")
@@ -132,7 +241,6 @@ class LocalProfileStore(
         val os = OsPreset.fromRaw(obj.optString("osTarget"))
         return BrowserProfile(
             id = obj.optString("id", "local_default").ifBlank { "local_default" },
-            ownerId = LOCAL_OWNER_ID,
             name = obj.optString("name", "Stealth Default"),
             groupName = obj.optString("groupName", "Core"),
             tags = tags.ifEmpty { listOf("anonymous") },
@@ -163,6 +271,5 @@ class LocalProfileStore(
 
     private companion object {
         const val TAG = "LocalProfileStore"
-        const val LOCAL_OWNER_ID = "local_anonymous"
     }
 }
