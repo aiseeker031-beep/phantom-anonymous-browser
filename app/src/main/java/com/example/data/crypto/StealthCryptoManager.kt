@@ -119,8 +119,7 @@ class StealthCryptoManager(context: Context) {
 
     fun encryptSecrets(secrets: ProfileSecrets, passphrase: String): String {
         val json = JSONObject().apply {
-            put("proxyUsername", secrets.proxyUsername)
-            put("proxyPassword", secrets.proxyPassword)
+            put("customWireGuardConf", secrets.customWireGuardConf)
             put("sessionNotes", secrets.sessionNotes)
             put("cookiesJson", secrets.cookiesJson)
         }.toString()
@@ -132,8 +131,7 @@ class StealthCryptoManager(context: Context) {
         return try {
             val obj = JSONObject(raw)
             ProfileSecrets(
-                proxyUsername = obj.optString("proxyUsername", ""),
-                proxyPassword = obj.optString("proxyPassword", ""),
+                customWireGuardConf = obj.optString("customWireGuardConf", ""),
                 sessionNotes = obj.optString("sessionNotes", ""),
                 cookiesJson = obj.optString("cookiesJson", "[]")
             )

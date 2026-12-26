@@ -69,27 +69,26 @@ enum class OsPreset(
     }
 }
 
-enum class ProxyProtocol(val scheme: String) {
-    DIRECT("direct"),
-    HTTP("http"),
-    HTTPS("https"),
-    SOCKS4("socks4"),
-    SOCKS5("socks5");
+enum class VpnProviderType(val displayName: String, val badge: String) {
+    CLOUDFLARE_WARP("Cloudflare WARP", "WARP WG"),
+    OPENVPN_VPNGATE("VPNGate OpenVPN", "OpenVPN"),
+    CUSTOM_WIREGUARD("Custom WireGuard", "WireGuard");
 
     companion object {
-        fun fromRaw(raw: String?): ProxyProtocol =
-            entries.firstOrNull { it.name == raw } ?: DIRECT
+        fun fromRaw(raw: String?): VpnProviderType =
+            entries.firstOrNull { it.name == raw } ?: CLOUDFLARE_WARP
     }
 }
 
 enum class WebRtcMode(val label: String) {
     DISABLED("Disabled (Strict)"),
-    PROXY_IP("Proxy IP Spoof"),
+    VPN_RELAY("VPN Relay Shield"),
     STANDARD("Standard");
 
     companion object {
         fun fromRaw(raw: String?): WebRtcMode =
-            entries.firstOrNull { it.name == raw } ?: PROXY_IP
+            entries.firstOrNull { it.name == raw }
+                ?: if (raw == "PROXY_IP") VPN_RELAY else VPN_RELAY
     }
 }
 
@@ -244,10 +243,9 @@ data class FingerprintConfig(
 }
 
 data class NetworkMaskConfig(
-    val proxyProtocol: ProxyProtocol = ProxyProtocol.DIRECT,
-    val proxyHost: String = "",
-    val proxyPort: Int = 0,
-    val webrtcMode: WebRtcMode = WebRtcMode.PROXY_IP,
+    val preferredProvider: VpnProviderType = VpnProviderType.CLOUDFLARE_WARP,
+    val warpMalwareShield: Boolean = false,
+    val webrtcMode: WebRtcMode = WebRtcMode.VPN_RELAY,
     val dnsLeakProtection: Boolean = true,
     val dohProvider: String = "https://cloudflare-dns.com/dns-query",
     val autoGeoSync: Boolean = true,
@@ -257,9 +255,8 @@ data class NetworkMaskConfig(
     val longitude: Double = 8.5417
 ) {
     fun toMap(): Map<String, Any> = mapOf(
-        "proxyProtocol" to proxyProtocol.name,
-        "proxyHost" to proxyHost,
-        "proxyPort" to proxyPort,
+        "preferredProvider" to preferredProvider.name,
+        "warpMalwareShield" to warpMalwareShield,
         "webrtcMode" to webrtcMode.name,
         "dnsLeakProtection" to dnsLeakProtection,
         "dohProvider" to dohProvider,
@@ -274,9 +271,8 @@ data class NetworkMaskConfig(
         fun fromMap(map: Map<String, Any?>?): NetworkMaskConfig {
             if (map == null) return NetworkMaskConfig()
             return NetworkMaskConfig(
-                proxyProtocol = ProxyProtocol.fromRaw(map["proxyProtocol"] as? String),
-                proxyHost = (map["proxyHost"] as? String) ?: "",
-                proxyPort = (map["proxyPort"] as? Number)?.toInt() ?: 0,
+                preferredProvider = VpnProviderType.fromRaw(map["preferredProvider"] as? String),
+                warpMalwareShield = (map["warpMalwareShield"] as? Boolean) ?: false,
                 webrtcMode = WebRtcMode.fromRaw(map["webrtcMode"] as? String),
                 dnsLeakProtection = (map["dnsLeakProtection"] as? Boolean) ?: true,
                 dohProvider = (map["dohProvider"] as? String) ?: "https://cloudflare-dns.com/dns-query",
@@ -401,13 +397,9 @@ data class BrowserProfile(
         return "${osPresetEnum.displayName} · ${fp.hardwareConcurrency}c/${fp.deviceMemoryGb}GB · ${fp.screenWidth}x${fp.screenHeight}"
     }
 
-    fun maskedProxySummary(): String {
+    fun maskedNetworkSummary(): String {
         val net = networkConfig
-        return if (net.proxyProtocol == ProxyProtocol.DIRECT || net.proxyHost.isBlank()) {
-            "Direct / Auto VPN (${net.timezone})"
-        } else {
-            "${net.proxyProtocol.name} · ${net.proxyHost} (credentials redacted)"
-        }
+        return "${net.preferredProvider.displayName} · ${net.timezone} (VPN keys redacted)"
     }
 
     companion object {
@@ -448,23 +440,24 @@ data class VaultBackupRecord(
 
 data class VpnNode(
     val id: String,
+    val provider: VpnProviderType,
     val countryCode: String,
     val flagEmoji: String,
     val locationName: String,
-    val host: String,
-    val port: Int,
-    val protocol: ProxyProtocol,
+    val endpoint: String,
     val pingMs: Int,
+    val speedMbps: Double = 0.0,
+    val dnsServers: String = "1.1.1.1, 1.0.0.1",
     val timezone: String,
     val language: String,
     val latitude: Double,
     val longitude: Double,
-    val source: String = "Live Pool",
-    val liveMeasured: Boolean = true,
-    val anonymityLevel: String = "ELITE",
-    val residential: Boolean = false,
+    val subtitle: String = "",
+    val inAppTunnel: Boolean = true,
+    val ovpnConfig: String = "",
+    val wireGuardConfig: String = "",
     val exitIp: String = "",
-    val isp: String = "",
+    val sessionsCount: Int = 0,
     val verifiedAtEpochMs: Long = System.currentTimeMillis()
 )
 
@@ -479,8 +472,7 @@ data class BrowserTabState(
 )
 
 data class ProfileSecrets(
-    val proxyUsername: String = "",
-    val proxyPassword: String = "",
+    val customWireGuardConf: String = "",
     val sessionNotes: String = "",
     val cookiesJson: String = "[]"
 )

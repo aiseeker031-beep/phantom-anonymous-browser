@@ -1,5 +1,6 @@
 package com.example.ui.viewmodel
 
+import android.content.Intent
 import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -13,19 +14,20 @@ import com.example.data.model.FingerprintConfig
 import com.example.data.model.NetworkMaskConfig
 import com.example.data.model.OsPreset
 import com.example.data.model.ProfileExtension
-import com.example.data.model.ProxyProtocol
 import com.example.data.model.ShareRole
 import com.example.data.model.SharedProfileGrant
 import com.example.data.model.SyncedTab
 import com.example.data.model.VaultBackupRecord
 import com.example.data.model.VpnNode
+import com.example.data.model.VpnProviderType
 import com.example.engine.AdBlockEngine
 import com.example.engine.AutomationBridge
 import com.example.engine.CookieTransferCodec
 import com.example.engine.FingerprintScriptEngine
-import com.example.engine.FreeProxyVpnManager
+import com.example.engine.FreeVpnProviderEngine
 import com.example.engine.LocalAutomationServer
-import com.example.engine.ProxyCheckResult
+import com.example.engine.VpnCheckResult
+import com.example.engine.VpnConnectOutcome
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -72,7 +74,7 @@ enum class SidebarSection {
 class BrowserViewModel(
     private val localProfileStore: LocalProfileStore,
     private val cryptoManager: StealthCryptoManager,
-    private val vpnManager: FreeProxyVpnManager,
+    private val vpnEngine: FreeVpnProviderEngine,
     val adBlockEngine: AdBlockEngine
 ) : ViewModel() {
 
@@ -113,7 +115,7 @@ class BrowserViewModel(
     private val _addressBarInput = MutableStateFlow("")
     val addressBarInput: StateFlow<String> = _addressBarInput.asStateFlow()
 
-    // --- Auto-Refreshing Free VPN Proxy State ---
+    // --- Real Free VPN Providers (Cloudflare WARP WireGuard + VPNGate OpenVPN + Custom WG) ---
 
     private val _vpnNodes = MutableStateFlow<List<VpnNode>>(emptyList())
     val vpnNodes: StateFlow<List<VpnNode>> = _vpnNodes.asStateFlow()
@@ -121,11 +123,20 @@ class BrowserViewModel(
     private val _vpnRefreshing = MutableStateFlow(false)
     val vpnRefreshing: StateFlow<Boolean> = _vpnRefreshing.asStateFlow()
 
-    private val _vpnScanStatus = MutableStateFlow("Scanning residential & elite proxy providers...")
+    private val _vpnConnecting = MutableStateFlow(false)
+    val vpnConnecting: StateFlow<Boolean> = _vpnConnecting.asStateFlow()
+
+    private val _vpnScanStatus = MutableStateFlow("Measuring Cloudflare WARP & OpenVPN servers...")
     val vpnScanStatus: StateFlow<String> = _vpnScanStatus.asStateFlow()
 
     private val _activeVpnNode = MutableStateFlow<VpnNode?>(null)
     val activeVpnNode: StateFlow<VpnNode?> = _activeVpnNode.asStateFlow()
+
+    private val _vpnPermissionIntent = MutableStateFlow<Intent?>(null)
+    val vpnPermissionIntent: StateFlow<Intent?> = _vpnPermissionIntent.asStateFlow()
+
+    private var pendingVpnNode: VpnNode? = null
+    private var pendingCustomWgConf: String? = null
 
     // --- Sidebar & Workflow States ---
 
@@ -135,11 +146,11 @@ class BrowserViewModel(
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
-    private val _proxyCheckResult = MutableStateFlow<ProxyCheckResult?>(null)
-    val proxyCheckResult: StateFlow<ProxyCheckResult?> = _proxyCheckResult.asStateFlow()
+    private val _vpnCheckResult = MutableStateFlow<VpnCheckResult?>(null)
+    val vpnCheckResult: StateFlow<VpnCheckResult?> = _vpnCheckResult.asStateFlow()
 
-    private val _dohCheckResult = MutableStateFlow<ProxyCheckResult?>(null)
-    val dohCheckResult: StateFlow<ProxyCheckResult?> = _dohCheckResult.asStateFlow()
+    private val _dohCheckResult = MutableStateFlow<VpnCheckResult?>(null)
+    val dohCheckResult: StateFlow<VpnCheckResult?> = _dohCheckResult.asStateFlow()
 
     private val _cookieRobotRunning = MutableStateFlow(false)
     val cookieRobotRunning: StateFlow<Boolean> = _cookieRobotRunning.asStateFlow()
@@ -244,18 +255,18 @@ class BrowserViewModel(
         _statusBanner.value = msg
     }
 
-    // --- VPN Auto-Refresh & Strictly Verified Proxy Routing ---
+    // --- Free VPN Provider Discovery & Native WireGuard / OpenVPN Tunnels ---
 
     fun refreshVpnLocations(silent: Boolean = false) {
         if (_vpnRefreshing.value) return
         viewModelScope.launch {
             _vpnRefreshing.value = true
-            _vpnNodes.value = emptyList()
-            _vpnScanStatus.value = "Fetching residential & elite proxy providers..."
-            val nodes = vpnManager.fetchVerifiedWorkingProxies(
-                maxVerified = 8,
-                onProgress = { verifiedSoFar, status ->
-                    _vpnNodes.value = verifiedSoFar
+            _vpnScanStatus.value = "Measuring Cloudflare WARP edges & OpenVPN relays..."
+            val nodes = vpnEngine.fetchFreeVpnProviders(
+                onProgress = { discoveredSoFar, status ->
+                    if (discoveredSoFar.isNotEmpty()) {
+                        _vpnNodes.value = discoveredSoFar
+                    }
                     _vpnScanStatus.value = status
                 }
             )
@@ -263,68 +274,142 @@ class BrowserViewModel(
             _vpnRefreshing.value = false
             if (!silent) {
                 if (nodes.isNotEmpty()) {
-                    postStatus("Found ${nodes.size} fast working proxies (fastest ${nodes.first().pingMs} ms)")
+                    val fastest = nodes.minByOrNull { it.pingMs }
+                    postStatus("Loaded ${nodes.size} free VPN servers (fastest ${fastest?.pingMs ?: 0} ms)")
                 } else {
-                    postStatus("No working anonymous proxies found right now — tap refresh to retry")
+                    postStatus("Could not reach Cloudflare/VPNGate — check internet and retry")
                 }
             }
         }
     }
 
     fun connectVpnNode(node: VpnNode) {
+        if (_vpnConnecting.value) return
         viewModelScope.launch {
-            val ageMs = System.currentTimeMillis() - node.verifiedAtEpochMs
-            val liveNode = if (ageMs > 90_000L) {
-                postStatus("Re-verifying ${node.locationName} tunnel...")
-                val checked = vpnManager.verifyNodeStillAlive(node)
-                if (checked == null) {
-                    _vpnNodes.value = _vpnNodes.value.filterNot { it.id == node.id }
-                    postStatus("${node.locationName} went offline and was removed — select another verified proxy")
-                    return@launch
-                }
-                _vpnNodes.value = _vpnNodes.value.map { if (it.id == node.id) checked else it }
-                checked
-            } else {
-                node
+            _vpnConnecting.value = true
+            if (node.provider == VpnProviderType.CLOUDFLARE_WARP) {
+                postStatus("Establishing Cloudflare WARP WireGuard tunnel...")
             }
+            when (val outcome = vpnEngine.connectNode(node)) {
+                is VpnConnectOutcome.PermissionRequired -> {
+                    pendingVpnNode = node
+                    pendingCustomWgConf = null
+                    _vpnPermissionIntent.value = outcome.intent
+                }
+                is VpnConnectOutcome.Connected -> {
+                    applyConnectedVpnState(outcome.node, outcome.detail)
+                }
+                is VpnConnectOutcome.ExternalOpenVpnLaunched -> {
+                    applyConnectedVpnState(outcome.node, outcome.detail, reloadWebView = false)
+                }
+                is VpnConnectOutcome.Error -> {
+                    _vpnCheckResult.value = VpnCheckResult(false, -1, outcome.message)
+                    postStatus(outcome.message)
+                }
+            }
+            _vpnConnecting.value = false
+        }
+    }
 
-            _activeVpnNode.value = liveNode
-            val profile = _activeProfile.value
-            val net = profile.networkConfig
-            val updatedNet = if (net.autoGeoSync) {
-                net.copy(
-                    timezone = liveNode.timezone,
-                    language = liveNode.language,
-                    latitude = liveNode.latitude,
-                    longitude = liveNode.longitude
-                )
-            } else {
-                net
+    fun connectCustomWireGuard(rawConf: String, saveToProfile: Boolean = true) {
+        val cleaned = rawConf.trim()
+        if (cleaned.isBlank()) {
+            _vpnCheckResult.value = VpnCheckResult(false, -1, "Paste a valid WireGuard .conf first.")
+            return
+        }
+        if (saveToProfile) {
+            val current = _activeProfile.value
+            val secrets = cryptoManager.decryptSecrets(current.encryptedSecrets, localSecretsPassphrase)
+            val encrypted = cryptoManager.encryptSecrets(
+                secrets.copy(customWireGuardConf = cleaned),
+                localSecretsPassphrase
+            )
+            val nextNet = current.networkConfig.copy(preferredProvider = VpnProviderType.CUSTOM_WIREGUARD)
+            persistActiveProfile(current.copy(network = nextNet.toMap(), encryptedSecrets = encrypted))
+        }
+        viewModelScope.launch {
+            _vpnConnecting.value = true
+            _vpnCheckResult.value = VpnCheckResult(true, 0, "Starting native WireGuard tunnel...")
+            when (val outcome = vpnEngine.connectCustomWireGuard(cleaned, "Custom WireGuard")) {
+                is VpnConnectOutcome.PermissionRequired -> {
+                    pendingVpnNode = null
+                    pendingCustomWgConf = cleaned
+                    _vpnPermissionIntent.value = outcome.intent
+                }
+                is VpnConnectOutcome.Connected -> {
+                    _vpnCheckResult.value = VpnCheckResult(true, outcome.node.pingMs, outcome.detail)
+                    applyConnectedVpnState(outcome.node, outcome.detail)
+                }
+                is VpnConnectOutcome.ExternalOpenVpnLaunched -> {
+                    _vpnCheckResult.value = VpnCheckResult(true, outcome.node.pingMs, outcome.detail)
+                    applyConnectedVpnState(outcome.node, outcome.detail, reloadWebView = false)
+                }
+                is VpnConnectOutcome.Error -> {
+                    _vpnCheckResult.value = VpnCheckResult(false, -1, outcome.message)
+                    postStatus(outcome.message)
+                }
             }
-            persistActiveProfile(profile.copy(network = updatedNet.toMap()))
+            _vpnConnecting.value = false
+        }
+    }
 
-            vpnManager.applyWebViewProxy(liveNode.protocol, liveNode.host, liveNode.port) { ok, msg ->
-                val tier = if (liveNode.residential) "RES·${liveNode.anonymityLevel}" else liveNode.anonymityLevel
-                val syncNote = if (net.autoGeoSync) " · TZ/Geo synced" else ""
-                if (ok) {
-                    postStatus("VPN Live: ${liveNode.flagEmoji} ${liveNode.locationName} (${liveNode.pingMs} ms · $tier)$syncNote")
-                } else {
-                    postStatus("Proxy warning: $msg")
-                }
-                if (currentTab().url != "about:blank") {
-                    _webViewCommands.tryEmit(WebViewCommand.Reload)
-                }
-            }
+    fun loadSavedCustomWireGuardConf(): String {
+        val current = _activeProfile.value
+        return cryptoManager.decryptSecrets(current.encryptedSecrets, localSecretsPassphrase).customWireGuardConf
+    }
+
+    fun onVpnPermissionResult(granted: Boolean) {
+        _vpnPermissionIntent.value = null
+        val nodeToResume = pendingVpnNode
+        val confToResume = pendingCustomWgConf
+        pendingVpnNode = null
+        pendingCustomWgConf = null
+
+        if (!granted) {
+            postStatus("Android VPN permission denied — tap any VPN server again to allow")
+            return
+        }
+        when {
+            nodeToResume != null -> connectVpnNode(nodeToResume)
+            !confToResume.isNullOrBlank() -> connectCustomWireGuard(confToResume, saveToProfile = false)
         }
     }
 
     fun disconnectVpn() {
-        _activeVpnNode.value = null
-        vpnManager.clearWebViewProxy {
+        viewModelScope.launch {
+            vpnEngine.disconnectTunnel()
+            _activeVpnNode.value = null
+            _vpnCheckResult.value = null
             postStatus("VPN disconnected · Direct connection")
             if (currentTab().url != "about:blank") {
                 _webViewCommands.tryEmit(WebViewCommand.Reload)
             }
+        }
+    }
+
+    private fun applyConnectedVpnState(
+        connectedNode: VpnNode,
+        detail: String,
+        reloadWebView: Boolean = true
+    ) {
+        _activeVpnNode.value = connectedNode
+        val profile = _activeProfile.value
+        val net = profile.networkConfig
+        val updatedNet = if (net.autoGeoSync) {
+            net.copy(
+                preferredProvider = connectedNode.provider,
+                timezone = connectedNode.timezone,
+                language = connectedNode.language,
+                latitude = connectedNode.latitude,
+                longitude = connectedNode.longitude
+            )
+        } else {
+            net.copy(preferredProvider = connectedNode.provider)
+        }
+        persistActiveProfile(profile.copy(network = updatedNet.toMap()))
+        postStatus(detail)
+        if (reloadWebView && currentTab().url != "about:blank") {
+            _webViewCommands.tryEmit(WebViewCommand.Reload)
         }
     }
 
@@ -494,44 +579,18 @@ class BrowserViewModel(
     }
 
     fun updateNetworkConfig(
-        transform: (NetworkMaskConfig) -> NetworkMaskConfig,
-        proxyUser: String? = null,
-        proxyPass: String? = null
+        transform: (NetworkMaskConfig) -> NetworkMaskConfig
     ) {
         val current = _activeProfile.value
         val nextNet = transform(current.networkConfig)
-        var nextEncrypted = current.encryptedSecrets
-        if (proxyUser != null || proxyPass != null) {
-            val existingSecrets = cryptoManager.decryptSecrets(current.encryptedSecrets, localSecretsPassphrase)
-            val merged = existingSecrets.copy(
-                proxyUsername = proxyUser ?: existingSecrets.proxyUsername,
-                proxyPassword = proxyPass ?: existingSecrets.proxyPassword
-            )
-            nextEncrypted = cryptoManager.encryptSecrets(merged, localSecretsPassphrase)
-        }
-        persistActiveProfile(current.copy(network = nextNet.toMap(), encryptedSecrets = nextEncrypted))
-
-        if (nextNet.proxyProtocol != ProxyProtocol.DIRECT && nextNet.proxyHost.isNotBlank() && nextNet.proxyPort in 1..65535) {
-            vpnManager.applyWebViewProxy(nextNet.proxyProtocol, nextNet.proxyHost, nextNet.proxyPort) { _, msg ->
-                postStatus(msg)
-            }
-        } else if (_activeVpnNode.value == null) {
-            vpnManager.clearWebViewProxy()
-        }
-    }
-
-    fun testCustomProxy(protocol: ProxyProtocol, host: String, port: Int) {
-        viewModelScope.launch {
-            _proxyCheckResult.value = ProxyCheckResult(false, 0, "Testing ${protocol.name} $host:$port...")
-            _proxyCheckResult.value = vpnManager.checkCustomProxy(protocol, host, port)
-        }
+        persistActiveProfile(current.copy(network = nextNet.toMap()))
     }
 
     fun verifyDnsLeakProtection() {
         viewModelScope.launch {
             val doh = _activeProfile.value.networkConfig.dohProvider
-            _dohCheckResult.value = ProxyCheckResult(false, 0, "Testing encrypted DNS tunnel...")
-            _dohCheckResult.value = vpnManager.verifyDohLeakProtection(doh)
+            _dohCheckResult.value = VpnCheckResult(false, 0, "Testing encrypted DNS tunnel...")
+            _dohCheckResult.value = vpnEngine.verifyDohLeakProtection(doh)
         }
     }
 
@@ -555,14 +614,6 @@ class BrowserViewModel(
 
         val incomingCookies = cryptoManager.loadIsolatedCookieSnapshot(target.id)
         _webViewCommands.tryEmit(WebViewCommand.PurgeAndReset(incomingCookies))
-
-        val net = target.networkConfig
-        if (net.proxyProtocol != ProxyProtocol.DIRECT && net.proxyHost.isNotBlank() && net.proxyPort in 1..65535) {
-            _activeVpnNode.value = null
-            vpnManager.applyWebViewProxy(net.proxyProtocol, net.proxyHost, net.proxyPort) { _, _ -> }
-        } else if (_activeVpnNode.value == null) {
-            vpnManager.clearWebViewProxy()
-        }
 
         postStatus("Switched to isolated profile: ${target.name}")
     }
@@ -843,7 +894,7 @@ class BrowserViewModel(
                 put("role", role.name)
                 put("osTarget", profile.osPresetEnum.name)
                 put("fingerprintSummary", profile.fingerprintSummary())
-                put("proxyHostMasked", profile.maskedProxySummary())
+                put("proxyHostMasked", profile.maskedNetworkSummary())
                 put("notes", notes.trim())
                 put("credentialsRedacted", true)
             }.toString()
@@ -857,7 +908,7 @@ class BrowserViewModel(
                 role = role.name,
                 osTarget = profile.osPresetEnum.name,
                 fingerprintSummary = profile.fingerprintSummary(),
-                proxyHostMasked = profile.maskedProxySummary(),
+                proxyHostMasked = profile.maskedNetworkSummary(),
                 notes = notes.trim(),
                 credentialsRedacted = true,
                 shareToken = token
@@ -984,7 +1035,6 @@ class BrowserViewModel(
         super.onCleared()
         cookieRobotJob?.cancel()
         automationServer.stop()
-        vpnManager.clearWebViewProxy()
     }
 
     private companion object {

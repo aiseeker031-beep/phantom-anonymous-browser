@@ -13,17 +13,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.NetworkCheck
-import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -37,15 +36,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.model.BrowserProfile
 import com.example.data.model.NetworkMaskConfig
-import com.example.data.model.ProxyProtocol
 import com.example.data.model.VpnNode
+import com.example.data.model.VpnProviderType
 import com.example.data.model.WebRtcMode
-import com.example.engine.ProxyCheckResult
+import com.example.engine.FreeVpnProviderEngine
+import com.example.engine.VpnCheckResult
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.SignalCoral
 import com.example.ui.theme.SignalEmerald
@@ -55,26 +53,26 @@ import com.example.ui.theme.SignalEmerald
 fun NetworkPanel(
     profile: BrowserProfile,
     activeVpn: VpnNode?,
+    vpnNodes: List<VpnNode>,
+    vpnConnecting: Boolean,
+    savedWireGuardConf: String,
     adsBlockedCount: Int,
     customBlockedDomains: List<String>,
-    proxyCheckResult: ProxyCheckResult?,
-    dohCheckResult: ProxyCheckResult?,
-    onUpdateNetwork: ((NetworkMaskConfig) -> NetworkMaskConfig, String?, String?) -> Unit,
-    onTestProxy: (ProxyProtocol, String, Int) -> Unit,
+    vpnCheckResult: VpnCheckResult?,
+    dohCheckResult: VpnCheckResult?,
+    onConnectVpnNode: (VpnNode) -> Unit,
+    onConnectCustomWireGuard: (String) -> Unit,
+    onDisconnectVpn: () -> Unit,
+    onUpdateNetwork: ((NetworkMaskConfig) -> NetworkMaskConfig) -> Unit,
     onVerifyDoh: () -> Unit,
     onToggleAdBlock: () -> Unit,
     onAddBlockedDomain: (String) -> Unit,
     onRemoveBlockedDomain: (String) -> Unit
 ) {
     val net = profile.networkConfig
-    var selectedProtocol by remember(profile.id, net.proxyProtocol) { mutableStateOf(net.proxyProtocol) }
-    var hostInput by remember(profile.id, net.proxyHost) { mutableStateOf(net.proxyHost) }
-    var portInput by remember(profile.id, net.proxyPort) {
-        mutableStateOf(if (net.proxyPort > 0) net.proxyPort.toString() else "")
-    }
-    var proxyUser by remember(profile.id) { mutableStateOf("") }
-    var proxyPass by remember(profile.id) { mutableStateOf("") }
+    var customWgInput by remember(profile.id, savedWireGuardConf) { mutableStateOf(savedWireGuardConf) }
     var newBlockDomain by remember { mutableStateOf("") }
+    val fastestWarp = vpnNodes.firstOrNull { it.provider == VpnProviderType.CLOUDFLARE_WARP }
 
     Column(
         modifier = Modifier
@@ -83,125 +81,116 @@ fun NetworkPanel(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Per-Profile Proxy Integration & Checker
-        StealthSectionCard("Per-Profile Proxy Integration") {
+        // 1. Built-in Free VPN Status (Cloudflare WARP & OpenVPN)
+        StealthSectionCard("Free VPN Tunnel (Cloudflare WARP & OpenVPN)") {
             Text(
-                text = "Active Tunnel: ${activeVpn?.let { "${it.flagEmoji} ${it.locationName} (${it.pingMs} ms)" } ?: if (net.proxyHost.isNotBlank()) "${net.proxyProtocol.name} ${net.proxyHost}:${net.proxyPort}" else "Direct"}",
+                text = if (activeVpn != null) {
+                    "Active: ${activeVpn.flagEmoji} ${activeVpn.locationName} (${activeVpn.pingMs} ms · ${activeVpn.provider.badge})"
+                } else {
+                    "Status: Direct (Tap ⚡ or Connect WARP below)"
+                },
+                fontFamily = MonoFontFamily,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary
+                color = if (activeVpn != null) SignalEmerald else MaterialTheme.colorScheme.primary
             )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                ProxyProtocol.entries.forEach { proto ->
-                    FilterChip(
-                        selected = selectedProtocol == proto,
-                        onClick = { selectedProtocol = proto },
-                        label = { Text(proto.name) }
-                    )
-                }
+            if (activeVpn?.exitIp?.isNotBlank() == true) {
+                Text(
+                    text = "Exit IP: ${activeVpn.exitIp} · Endpoint: ${activeVpn.endpoint}",
+                    fontFamily = MonoFontFamily,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-            if (selectedProtocol != ProxyProtocol.DIRECT) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = hostInput,
-                        onValueChange = { hostInput = it },
-                        label = { Text("Proxy Host / IP") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1.7f)
-                    )
-                    OutlinedTextField(
-                        value = portInput,
-                        onValueChange = { portInput = it.filter { ch -> ch.isDigit() }.take(5) },
-                        label = { Text("Port") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = proxyUser,
-                        onValueChange = { proxyUser = it },
-                        label = { Text("User (Encrypted)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = proxyPass,
-                        onValueChange = { proxyPass = it },
-                        label = { Text("Password") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
+            Text(
+                text = "Cloudflare WARP establishes a real encrypted ChaCha20-Poly1305 WireGuard VPN tunnel inside Phantom with zero sign-in. OpenVPN relays are fetched live from VPNGate.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
-                    onClick = {
-                        val portInt = portInput.toIntOrNull() ?: 0
-                        onUpdateNetwork(
-                            {
-                                it.copy(
-                                    proxyProtocol = selectedProtocol,
-                                    proxyHost = hostInput.trim(),
-                                    proxyPort = portInt
-                                )
-                            },
-                            proxyUser.takeIf { it.isNotBlank() },
-                            proxyPass.takeIf { it.isNotBlank() }
-                        )
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("save_proxy_button"),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Apply Proxy")
-                }
-                if (selectedProtocol != ProxyProtocol.DIRECT) {
-                    OutlinedButton(
-                        onClick = {
-                            onTestProxy(selectedProtocol, hostInput.trim(), portInput.toIntOrNull() ?: 0)
-                        },
+                if (fastestWarp != null) {
+                    Button(
+                        onClick = { onConnectVpnNode(fastestWarp) },
+                        enabled = !vpnConnecting,
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
-                            .testTag("test_proxy_button"),
+                            .testTag("quick_connect_warp_button"),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Icon(Icons.Rounded.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Check Ping")
+                        Text(if (vpnConnecting) "Connecting..." else "Connect WARP (${fastestWarp.pingMs} ms)")
+                    }
+                }
+                if (activeVpn != null) {
+                    OutlinedButton(
+                        onClick = onDisconnectVpn,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("disconnect_vpn_panel_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.LinkOff, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Disconnect")
                     }
                 }
             }
-            if (proxyCheckResult != null) {
+        }
+
+        // 2. Custom WireGuard VPN (.conf) Import — Works with Proton VPN Free, Mullvad, Riseup, etc.
+        StealthSectionCard("Custom WireGuard VPN (.conf)") {
+            Text(
+                text = "Paste any free WireGuard config (Proton VPN Free, Mullvad, Riseup, or self-hosted) to run natively inside Phantom's WireGuard tunnel.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedTextField(
+                value = customWgInput,
+                onValueChange = { customWgInput = it },
+                label = { Text("[Interface] / [Peer] WireGuard config") },
+                placeholder = { Text("[Interface]\nPrivateKey = ...\nAddress = 10.2.0.2/32\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = ...\nEndpoint = host:51820\nAllowedIPs = 0.0.0.0/0") },
+                minLines = 4,
+                maxLines = 8,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("custom_wireguard_input")
+            )
+            Button(
+                onClick = { onConnectCustomWireGuard(customWgInput) },
+                enabled = !vpnConnecting && customWgInput.isNotBlank(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("connect_custom_wireguard_button"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Rounded.VpnKey, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Connect Native WireGuard Tunnel")
+            }
+            if (vpnCheckResult != null) {
                 Text(
-                    text = proxyCheckResult.detail,
+                    text = vpnCheckResult.detail,
                     fontFamily = MonoFontFamily,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (proxyCheckResult.reachable) SignalEmerald else SignalCoral
+                    color = if (vpnCheckResult.ok) SignalEmerald else SignalCoral
                 )
             }
         }
 
-        // 2. WebRTC & DNS Leak Protection
-        StealthSectionCard("WebRTC & DNS Leak Protection") {
+        // 3. WebRTC & Encrypted DNS (DoH) Leak Protection
+        StealthSectionCard("WebRTC & Encrypted DNS (DoH) Shield") {
             Text("WebRTC IP Leak Shield", style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 WebRtcMode.entries.forEach { mode ->
                     FilterChip(
                         selected = net.webrtcMode == mode,
-                        onClick = { onUpdateNetwork({ it.copy(webrtcMode = mode) }, null, null) },
+                        onClick = { onUpdateNetwork { it.copy(webrtcMode = mode) } },
                         label = { Text(mode.label) }
                     )
                 }
@@ -211,9 +200,21 @@ fun NetworkPanel(
                 subtitle = "Routes DNS queries through encrypted resolver instead of ISP DNS",
                 checked = net.dnsLeakProtection,
                 onCheckedChange = { checked ->
-                    onUpdateNetwork({ it.copy(dnsLeakProtection = checked) }, null, null)
+                    onUpdateNetwork { it.copy(dnsLeakProtection = checked) }
                 }
             )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FreeVpnProviderEngine.DOH_PRESETS.forEach { (label, url) ->
+                    FilterChip(
+                        selected = net.dohProvider == url,
+                        onClick = { onUpdateNetwork { it.copy(dohProvider = url) } },
+                        label = { Text(label) }
+                    )
+                }
+            }
             OutlinedButton(
                 onClick = onVerifyDoh,
                 modifier = Modifier
@@ -231,19 +232,19 @@ fun NetworkPanel(
                     text = dohCheckResult.detail,
                     fontFamily = MonoFontFamily,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (dohCheckResult.reachable) SignalEmerald else SignalCoral
+                    color = if (dohCheckResult.ok) SignalEmerald else SignalCoral
                 )
             }
         }
 
-        // 3. Automatic Timezone, Language & Geolocation Sync
+        // 4. Automatic Timezone, Language & Geolocation Sync
         StealthSectionCard("Auto Timezone, Language & Geolocation") {
             StealthToggleRow(
-                title = "Auto-Sync with VPN / Proxy IP",
+                title = "Auto-Sync with Active VPN Location",
                 subtitle = "Aligns Intl timezone, Accept-Language & HTML5 Geolocation",
                 checked = net.autoGeoSync,
                 onCheckedChange = { checked ->
-                    onUpdateNetwork({ it.copy(autoGeoSync = checked) }, null, null)
+                    onUpdateNetwork { it.copy(autoGeoSync = checked) }
                 }
             )
             Text(
@@ -257,7 +258,7 @@ fun NetworkPanel(
             )
         }
 
-        // 4. Built-in Ad & Tracker Blocker
+        // 5. Built-in Ad & Tracker Blocker
         StealthSectionCard("Built-in Ad & Tracker Blocker") {
             StealthToggleRow(
                 title = "Block Ads, Trackers & Fingerprinters",

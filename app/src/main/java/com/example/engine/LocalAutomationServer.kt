@@ -3,7 +3,6 @@ package com.example.engine
 import android.util.Log
 import com.example.data.model.ApiLogEntry
 import com.example.data.model.BrowserProfile
-import com.example.data.model.ProxyProtocol
 import com.example.data.model.VpnNode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,8 +21,6 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.SecureRandom
@@ -104,7 +101,7 @@ class LocalAutomationServer(
 
     /**
      * Runs a real headless HTTP fetch using the active profile's spoofed User-Agent,
-     * Sec-CH-UA headers, Accept-Language, and configured proxy without touching WebView UI.
+     * Sec-CH-UA headers, Accept-Language, and active VPN tunnel without touching WebView UI.
      */
     suspend fun runHeadlessFetch(targetUrl: String): JSONObject = withContext(Dispatchers.IO) {
         val cleanUrl = if (targetUrl.startsWith("http://") || targetUrl.startsWith("https://")) {
@@ -119,15 +116,6 @@ class LocalAutomationServer(
         val builder = OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
-
-        val net = profile.networkConfig
-        if (net.proxyProtocol != ProxyProtocol.DIRECT && net.proxyHost.isNotBlank() && net.proxyPort in 1..65535) {
-            val proxyType = when (net.proxyProtocol) {
-                ProxyProtocol.SOCKS4, ProxyProtocol.SOCKS5 -> Proxy.Type.SOCKS
-                else -> Proxy.Type.HTTP
-            }
-            builder.proxy(Proxy(proxyType, InetSocketAddress(net.proxyHost, net.proxyPort)))
-        }
 
         try {
             val reqBuilder = Request.Builder()

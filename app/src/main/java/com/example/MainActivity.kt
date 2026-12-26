@@ -14,7 +14,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.crypto.StealthCryptoManager
 import com.example.data.local.LocalProfileStore
 import com.example.engine.AdBlockEngine
-import com.example.engine.FreeProxyVpnManager
+import com.example.engine.FreeVpnProviderEngine
 import com.example.ui.browser.PhantomBrowserScreen
 import com.example.ui.theme.PhantomTheme
 import com.example.ui.viewmodel.BrowserViewModel
@@ -41,7 +41,7 @@ private fun PhantomRootApp() {
                 BrowserViewModel(
                     localProfileStore = LocalProfileStore(app, crypto),
                     cryptoManager = crypto,
-                    vpnManager = FreeProxyVpnManager(),
+                    vpnEngine = FreeVpnProviderEngine(app, crypto),
                     adBlockEngine = AdBlockEngine()
                 )
             }

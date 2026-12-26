@@ -59,7 +59,7 @@ object FingerprintScriptEngine {
         val langArrayJson = JSONArray(listOf(primaryLang, primaryLang.substringBefore("-"))).toString()
         val effectiveLat = if (net.autoGeoSync && activeVpn != null) activeVpn.latitude else net.latitude
         val effectiveLon = if (net.autoGeoSync && activeVpn != null) activeVpn.longitude else net.longitude
-        val proxyIp = activeVpn?.host ?: net.proxyHost.ifBlank { "185.220.101.42" }
+        val vpnRelayIp = activeVpn?.exitIp?.ifBlank { activeVpn.endpoint.substringBefore(":") } ?: "104.28.0.1"
         val fontsJson = JSONArray(os.osFonts).toString()
         val isMobileBool = os == OsPreset.ANDROID
 
@@ -264,7 +264,7 @@ object FingerprintScriptEngine {
                   } catch(e) {}
                 """.trimIndent())
             }
-            WebRtcMode.PROXY_IP -> {
+            WebRtcMode.VPN_RELAY -> {
                 sb.appendLine("""
                   try {
                     const OrigRTC = window.RTCPeerConnection || window.webkitRTCPeerConnection;
@@ -272,7 +272,7 @@ object FingerprintScriptEngine {
                       const MaskedRTC = function(cfg, constraints) {
                         const pc = new OrigRTC({ ...(cfg || {}), iceTransportPolicy: 'relay' }, constraints);
                         const origOnIce = Object.getOwnPropertyDescriptor(OrigRTC.prototype, 'onicecandidate');
-                        pc.__phantomRelayIp = ${JSONObject.quote(proxyIp)};
+                        pc.__phantomRelayIp = ${JSONObject.quote(vpnRelayIp)};
                         return pc;
                       };
                       MaskedRTC.prototype = OrigRTC.prototype;
@@ -382,7 +382,7 @@ object FingerprintScriptEngine {
      * Built-in local diagnostics page (phantom://diagnostics) to inspect active anti-detect telemetry live.
      */
     fun buildDiagnosticsHtml(profile: BrowserProfile, activeVpn: VpnNode?): String {
-        val vpnLabel = activeVpn?.let { "${it.flagEmoji} ${it.locationName} (${it.pingMs} ms · ${it.protocol.name})" }
+        val vpnLabel = activeVpn?.let { "${it.flagEmoji} ${it.locationName} (${it.pingMs} ms · ${it.provider.badge})" }
             ?: "Direct Connection"
         return """
 <!DOCTYPE html>
@@ -442,7 +442,7 @@ object FingerprintScriptEngine {
         const bat = navigator.getBattery ? await navigator.getBattery() : null;
         rows.push(['Battery & Sensors', bat ? ('Spoofed ' + Math.round(bat.level * 100) + '% · charging=' + bat.charging) : 'Blocked']);
       } catch(e) {}
-      rows.push(['WebRTC Leak Shield', typeof window.RTCPeerConnection === 'undefined' ? 'Strictly Disabled (0 leaks)' : 'Relay Proxy Mode Active']);
+      rows.push(['WebRTC Leak Shield', typeof window.RTCPeerConnection === 'undefined' ? 'Strictly Disabled (0 leaks)' : 'VPN Relay Mode Active']);
       try {
         navigator.geolocation.getCurrentPosition(p => {
           rows.push(['Geolocation Sync', p.coords.latitude.toFixed(4) + ', ' + p.coords.longitude.toFixed(4)]);

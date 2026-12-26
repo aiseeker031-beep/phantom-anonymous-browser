@@ -1,6 +1,9 @@
 package com.example.ui.browser
 
+import android.app.Activity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -114,15 +117,17 @@ fun PhantomBrowserScreen(
 
     val vpnNodes by viewModel.vpnNodes.collectAsStateWithLifecycle()
     val vpnRefreshing by viewModel.vpnRefreshing.collectAsStateWithLifecycle()
+    val vpnConnecting by viewModel.vpnConnecting.collectAsStateWithLifecycle()
     val vpnScanStatus by viewModel.vpnScanStatus.collectAsStateWithLifecycle()
     val activeVpn by viewModel.activeVpnNode.collectAsStateWithLifecycle()
+    val vpnPermissionIntent by viewModel.vpnPermissionIntent.collectAsStateWithLifecycle()
 
     val adsBlocked by viewModel.adBlockEngine.blockedCount.collectAsStateWithLifecycle()
     val customBlockedDomains by viewModel.adBlockEngine.customBlockedDomains.collectAsStateWithLifecycle()
 
     val activeSection by viewModel.activeSection.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
-    val proxyCheck by viewModel.proxyCheckResult.collectAsStateWithLifecycle()
+    val vpnCheck by viewModel.vpnCheckResult.collectAsStateWithLifecycle()
     val dohCheck by viewModel.dohCheckResult.collectAsStateWithLifecycle()
     val cookieRobotRunning by viewModel.cookieRobotRunning.collectAsStateWithLifecycle()
     val cookieRobotProgress by viewModel.cookieRobotProgress.collectAsStateWithLifecycle()
@@ -140,6 +145,19 @@ fun PhantomBrowserScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val focusManager = LocalFocusManager.current
+
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        viewModel.onVpnPermissionResult(result.resultCode == Activity.RESULT_OK)
+    }
+
+    LaunchedEffect(vpnPermissionIntent) {
+        val intent = vpnPermissionIntent
+        if (intent != null) {
+            vpnPermissionLauncher.launch(intent)
+        }
+    }
 
     LaunchedEffect(statusBanner) {
         val msg = statusBanner
@@ -209,13 +227,14 @@ fun PhantomBrowserScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    // Small Round VPN Button with Thunderbolt Symbol & Locations Dropdown
+                                    // Small Round VPN Button with Thunderbolt Symbol & Free VPN Dropdown
                                     VpnThunderButtonWithMenu(
                                         expanded = vpnMenuExpanded,
                                         onToggleExpanded = { vpnMenuExpanded = it },
                                         nodes = vpnNodes,
                                         activeNode = activeVpn,
                                         refreshing = vpnRefreshing,
+                                        connecting = vpnConnecting,
                                         scanStatus = vpnScanStatus,
                                         onSelectNode = { viewModel.connectVpnNode(it) },
                                         onDisconnect = { viewModel.disconnectVpn() },
@@ -650,12 +669,19 @@ fun PhantomBrowserScreen(
                     SidebarSection.NETWORK -> NetworkPanel(
                         profile = activeProfile,
                         activeVpn = activeVpn,
+                        vpnNodes = vpnNodes,
+                        vpnConnecting = vpnConnecting,
+                        savedWireGuardConf = remember(activeProfile.id, activeProfile.encryptedSecrets) {
+                            viewModel.loadSavedCustomWireGuardConf()
+                        },
                         adsBlockedCount = adsBlocked,
                         customBlockedDomains = customBlockedDomains,
-                        proxyCheckResult = proxyCheck,
+                        vpnCheckResult = vpnCheck,
                         dohCheckResult = dohCheck,
-                        onUpdateNetwork = { fn, u, p -> viewModel.updateNetworkConfig(fn, u, p) },
-                        onTestProxy = { proto, host, port -> viewModel.testCustomProxy(proto, host, port) },
+                        onConnectVpnNode = { viewModel.connectVpnNode(it) },
+                        onConnectCustomWireGuard = { viewModel.connectCustomWireGuard(it) },
+                        onDisconnectVpn = { viewModel.disconnectVpn() },
+                        onUpdateNetwork = { fn -> viewModel.updateNetworkConfig(fn) },
                         onVerifyDoh = { viewModel.verifyDnsLeakProtection() },
                         onToggleAdBlock = { viewModel.toggleAdBlock() },
                         onAddBlockedDomain = { viewModel.adBlockEngine.addCustomDomain(it) },
@@ -912,8 +938,8 @@ private fun StealthRightSidebar(
                 )
                 SidebarNavItem(
                     icon = Icons.Rounded.Router,
-                    label = "Network & Location Mask",
-                    badge = activeProfile.networkConfig.proxyProtocol.name,
+                    label = "VPN, DNS & Location Mask",
+                    badge = activeVpn?.provider?.badge ?: "Direct",
                     tag = "sidebar_network",
                     onClick = { onSelectSection(SidebarSection.NETWORK) }
                 )

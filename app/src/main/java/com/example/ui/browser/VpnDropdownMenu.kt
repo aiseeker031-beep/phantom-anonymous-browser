@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.VpnNode
+import com.example.data.model.VpnProviderType
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.SignalAmber
 import com.example.ui.theme.SignalCoral
@@ -54,6 +55,7 @@ fun VpnThunderButtonWithMenu(
     nodes: List<VpnNode>,
     activeNode: VpnNode?,
     refreshing: Boolean,
+    connecting: Boolean,
     scanStatus: String,
     onSelectNode: (VpnNode) -> Unit,
     onDisconnect: () -> Unit,
@@ -61,6 +63,8 @@ fun VpnThunderButtonWithMenu(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val isConnected = activeNode != null
+    val warpNodes = nodes.filter { it.provider == VpnProviderType.CLOUDFLARE_WARP }
+    val openVpnNodes = nodes.filter { it.provider == VpnProviderType.OPENVPN_VPNGATE }
 
     Box(contentAlignment = Alignment.Center) {
         // 48.dp minimum interactive touch target with crisp 38.dp circular badge inside
@@ -79,11 +83,11 @@ fun VpnThunderButtonWithMenu(
                 shadowElevation = if (isConnected) 4.dp else 0.dp
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    if (refreshing && nodes.isEmpty()) {
+                    if (connecting || (refreshing && nodes.isEmpty())) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
-                            color = colorScheme.primary
+                            color = if (isConnected) colorScheme.onPrimary else colorScheme.primary
                         )
                     } else {
                         Icon(
@@ -101,12 +105,12 @@ fun VpnThunderButtonWithMenu(
             expanded = expanded,
             onDismissRequest = { onToggleExpanded(false) },
             modifier = Modifier
-                .widthIn(min = 312.dp, max = 356.dp)
-                .heightIn(max = 440.dp)
+                .widthIn(min = 324.dp, max = 368.dp)
+                .heightIn(max = 480.dp)
                 .background(colorScheme.surface)
                 .testTag("vpn_locations_dropdown")
         ) {
-            // Compact Header with Live Scan Progress & Refresh Button
+            // Compact Header with Live Provider Status & Refresh Button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -116,7 +120,7 @@ fun VpnThunderButtonWithMenu(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (isConnected) "VPN · ${activeNode.locationName}" else "Verified Fast Proxies",
+                        text = if (isConnected) "VPN · ${activeNode.locationName}" else "Free VPN Providers",
                         style = MaterialTheme.typography.titleSmall,
                         color = if (isConnected) colorScheme.primary else colorScheme.onSurface,
                         maxLines = 1,
@@ -144,7 +148,7 @@ fun VpnThunderButtonWithMenu(
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Rescan fresh working proxies",
+                            contentDescription = "Refresh free VPN providers",
                             tint = colorScheme.primary,
                             modifier = Modifier.size(20.dp)
                         )
@@ -197,13 +201,13 @@ fun VpnThunderButtonWithMenu(
                             color = colorScheme.primary
                         )
                         Text(
-                            text = "Filtering dead proxies & testing live HTTPS tunnels...",
+                            text = "Measuring Cloudflare WARP & live OpenVPN servers...",
                             style = MaterialTheme.typography.bodySmall,
                             color = colorScheme.onSurfaceVariant
                         )
                     } else {
                         Text(
-                            text = "No working anonymous proxies passed live tunnel tests.",
+                            text = "Could not load VPN providers right now.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colorScheme.onSurfaceVariant
                         )
@@ -214,100 +218,155 @@ fun VpnThunderButtonWithMenu(
                         ) {
                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Rescan Providers")
+                            Text("Retry Providers")
                         }
                     }
                 }
             } else {
-                nodes.forEach { node ->
-                    val selected = activeNode?.id == node.id
-                    val pingColor = when {
-                        node.pingMs <= 350 -> SignalEmerald
-                        node.pingMs <= 1200 -> SignalAmber
-                        else -> SignalCoral
-                    }
-                    DropdownMenuItem(
-                        text = {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                // Real verified ping speed shown IN FRONT of geographic location
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = pingColor.copy(alpha = 0.14f),
-                                    modifier = Modifier.width(68.dp)
-                                ) {
-                                    Text(
-                                        text = "${node.pingMs} ms",
-                                        fontFamily = MonoFontFamily,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = pingColor,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                    )
-                                }
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "${node.flagEmoji} ${node.locationName}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (selected) colorScheme.primary else colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    val subLabel = buildString {
-                                        if (node.residential) append("RES · ")
-                                        append(node.anonymityLevel)
-                                        if (node.isp.isNotBlank()) {
-                                            append(" · ")
-                                            append(node.isp.take(18))
-                                        }
-                                    }
-                                    Text(
-                                        text = subLabel,
-                                        fontFamily = MonoFontFamily,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (node.residential) colorScheme.primary else colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(colorScheme.surfaceVariant)
-                                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = node.protocol.name,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colorScheme.onSurfaceVariant
-                                    )
-                                }
-
-                                if (selected) {
-                                    Spacer(Modifier.width(2.dp))
-                                    Icon(
-                                        imageVector = Icons.Rounded.CheckCircle,
-                                        contentDescription = "Connected",
-                                        tint = colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        },
-                        onClick = {
-                            onToggleExpanded(false)
-                            onSelectNode(node)
-                        },
-                        modifier = Modifier.testTag("vpn_node_${node.countryCode}")
+                if (warpNodes.isNotEmpty()) {
+                    VpnProviderSectionLabel(
+                        title = "CLOUDFLARE WARP · BUILT-IN WIREGUARD",
+                        highlight = true
                     )
+                    warpNodes.forEach { node ->
+                        VpnNodeDropdownRow(
+                            node = node,
+                            selected = activeNode?.id == node.id,
+                            onClick = {
+                                onToggleExpanded(false)
+                                onSelectNode(node)
+                            }
+                        )
+                    }
+                }
+
+                if (openVpnNodes.isNotEmpty()) {
+                    if (warpNodes.isNotEmpty()) {
+                        HorizontalDivider(color = colorScheme.outlineVariant)
+                    }
+                    VpnProviderSectionLabel(
+                        title = "VPNGATE · LIVE PUBLIC OPENVPN RELAYS",
+                        highlight = false
+                    )
+                    openVpnNodes.forEach { node ->
+                        VpnNodeDropdownRow(
+                            node = node,
+                            selected = activeNode?.id == node.id,
+                            onClick = {
+                                onToggleExpanded(false)
+                                onSelectNode(node)
+                            }
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun VpnProviderSectionLabel(
+    title: String,
+    highlight: Boolean
+) {
+    Text(
+        text = title,
+        fontFamily = MonoFontFamily,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = if (highlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+    )
+}
+
+@Composable
+private fun VpnNodeDropdownRow(
+    node: VpnNode,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val pingColor = when {
+        node.pingMs <= 80 -> SignalEmerald
+        node.pingMs <= 200 -> SignalAmber
+        else -> SignalCoral
+    }
+    val isWarp = node.provider == VpnProviderType.CLOUDFLARE_WARP
+
+    DropdownMenuItem(
+        text = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Real measured ping shown IN FRONT of location
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = pingColor.copy(alpha = 0.14f),
+                    modifier = Modifier.width(64.dp)
+                ) {
+                    Text(
+                        text = "${node.pingMs} ms",
+                        fontFamily = MonoFontFamily,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = pingColor,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${node.flagEmoji} ${node.locationName}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) colorScheme.primary else colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (node.subtitle.isNotBlank()) {
+                        Text(
+                            text = node.subtitle,
+                            fontFamily = MonoFontFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(
+                            if (isWarp) colorScheme.primary.copy(alpha = 0.16f)
+                            else colorScheme.surfaceVariant
+                        )
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = node.provider.badge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isWarp) colorScheme.primary else colorScheme.onSurfaceVariant
+                    )
+                }
+
+                if (selected) {
+                    Spacer(Modifier.width(2.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = "Connected",
+                        tint = colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        },
+        onClick = onClick,
+        modifier = Modifier.testTag("vpn_node_${node.id}")
+    )
 }
